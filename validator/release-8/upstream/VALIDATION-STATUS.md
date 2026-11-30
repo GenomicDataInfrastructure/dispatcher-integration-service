@@ -1,4 +1,13 @@
-# Official Release 8 resources — not enabled
+# Official Release 8 resources
+
+> **Status:** the unmodified upstream bundle below still fails under pySHACL.
+> `validator/build_release8.py` now builds a locally corrected bundle from these
+> files; see [`../README.md`](../README.md). The dashboard profile
+> (`RELEASE8_VALIDATION_PROFILE`) stays unset until that correction is reviewed.
+> `catalogue/schema.ttl`, `catalogue/eli.rdf` and
+> `catalogue/mdr-vocabularies.shape.ttl` are mapped in `config.properties` but
+> not imported by any access-level rule set; they are kept so this directory
+> stays a complete, checksummed copy of upstream.
 
 Source: https://data.health.europa.eu/healthdcat-ap/releases/release-8/
 

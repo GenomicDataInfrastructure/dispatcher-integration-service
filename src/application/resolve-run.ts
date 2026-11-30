@@ -54,14 +54,15 @@ export function createRunResolver(
         } else {
           options.mode = "shacl";
           if (selection === "release8-local") {
-            options.version = "release-8";
-            options.shapesFile = "validator/{version}/{accessLevel}.trig";
+            const configuredRelease = config.releaseValidation.version;
+            options.version = configuredRelease;
+            options.shapesFile = config.releaseValidation.shapesFile;
             if (
               request.validationVersion &&
-              request.validationVersion !== "release-8"
+              request.validationVersion !== configuredRelease
             )
               throw new InvalidRunOptionsError(
-                "release8-local supports only release-8",
+                `release8-local supports only ${configuredRelease}`,
               );
           }
         }

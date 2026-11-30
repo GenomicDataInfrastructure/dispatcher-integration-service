@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { RdfXmlParser } from "rdfxml-streaming-parser";
+import { canonize, NQuads } from "rdf-canonize";
 import type { MetadataDataset } from "../domain/metadata-dataset.js";
 
 type Quad = { subject: Term; predicate: Term; object: Term };
@@ -23,6 +24,21 @@ const escapeXml = (value: string) =>
     .replaceAll("\r", "&#13;")
     .replaceAll("\n", "&#10;")
     .replaceAll("\t", "&#9;");
+
+const DEFAULT_GRAPH = { termType: "DefaultGraph", value: "" };
+
+/**
+ * Serialize the canonical (RDFC-1.0) form, so the same graph always yields the
+ * same RDF/XML and checksum, whatever order the catalogue returns triples in
+ * and whatever blank node labels the parser assigns.
+ */
+async function serializeCanonical(quads: Quad[]): Promise<string> {
+  const canonical = await canonize(
+    quads.map((quad) => ({ ...quad, graph: DEFAULT_GRAPH })),
+    { algorithm: "RDFC-1.0" },
+  );
+  return serialize(NQuads.parse(canonical));
+}
 
 function serialize(quads: Quad[]): string {
   const namespaces = new Map<string, string>();
@@ -124,7 +140,8 @@ export async function parseCatalogue(
       datasets.set(key(q.object), q.object);
     }
   }
-  return [...datasets].map(([datasetKey, dataset]) => {
+  const results: MetadataDataset[] = [];
+  for (const [datasetKey, dataset] of datasets) {
     const properties = outgoing.get(datasetKey) ?? [];
     if (
       !properties.some(
@@ -157,10 +174,11 @@ export async function parseCatalogue(
     const modifiedAt = properties.find(
       (q) => q.predicate.value === "http://purl.org/dc/terms/modified",
     )?.object.value;
-    return {
+    results.push({
       datasetId: dataset.value,
-      rdf: serialize(selected),
+      rdf: await serializeCanonical(selected),
       ...(modifiedAt ? { modifiedAt } : {}),
-    };
-  });
+    });
+  }
+  return results;
 }

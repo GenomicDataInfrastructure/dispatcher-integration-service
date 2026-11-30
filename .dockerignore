@@ -6,3 +6,6 @@ coverage
 
 .venv/
 __pycache__/
+
+# Bundles are generated inside the image build.
+validator/*/*.trig

@@ -27,6 +27,8 @@ export const runOptionsSchema = z
       .regex(/^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/)
       .max(64)
       .optional(),
+    /** Lift the SYNC_MAX_DELETE_RATIO limit for this full synchronization. */
+    allowMassDelete: z.boolean().optional(),
   })
   .strict();
 export type RunOptions = z.infer<typeof runOptionsSchema>;
@@ -38,6 +40,7 @@ export type RunSettings = {
   validationMode?: "shacl" | "api";
   validationVersion?: string;
   validationType?: ValidationType;
+  allowMassDelete?: boolean;
 };
 export type RunContext = {
   catalogue: CatalogueClient;

@@ -83,10 +83,10 @@ by `POST /api/v1/sync`.
    `dcat:Dataset` is extracted with its linked metadata (distributions,
    publishers, contact points). The full dataset URI is its identity. A
    catalogue with no `dcat:Catalog`, a paginated catalogue, or a dataset without
-   embedded metadata is rejected, so a partial catalogue can never cause mass
-   deletions. Each dataset's RDF keeps its properties, language tags, datatypes
-   and blank-node relationships; XML formatting and ordering can differ from
-   the catalogue. Invalid IRIs in the metadata are passed on unchanged, and
+   embedded metadata is rejected. Each dataset's RDF keeps its properties,
+   language tags, datatypes and blank-node relationships. It is serialized from
+   its canonical (RDFC-1.0) form, so the same metadata always produces the same
+   RDF/XML and checksum, whatever order the catalogue returns triples in. Invalid IRIs in the metadata are passed on unchanged, and
    validation may reject them.
 6. **Process each dataset**, one at a time, depending on the operation mode:
    - `validate_only`: validate and store the report. Nothing is sent.
@@ -97,7 +97,11 @@ by `POST /api/v1/sync`.
    the last delivered version, the dataset is skipped.
 8. **Delete removed datasets.** On a full run (not a single-dataset run),
    any dataset the service delivered before that is no longer in the catalogue
-   is deleted from the dispatcher.
+   is deleted from the dispatcher. The deletions are worked out right after the
+   catalogue is read: if the catalogue is empty, or more than
+   `SYNC_MAX_DELETE_RATIO` of stored datasets would go, the run fails before
+   any create, update or delete (see the
+   [delete limit](CONFIGURATION.md#delete-limit)).
 9. **Finish.** Counters (`seen`, `created`, `updated`, `skipped`, `deleted`,
    `failed`, `inFlight`) and per-dataset reports are saved to the run.
    `completed` means processing finished; individual datasets can still have
@@ -143,7 +147,12 @@ The three operations:
   immediately (no `databaseId` returned), or the update is tracked like a create.
 - **Delete**: uses the stored Central Platform object ID. A dispatcher 404
   means "already gone". The local row is removed only after a verified delete
-  or a 404.
+  or a 404. A create that never reached Central Platform (the dispatcher
+  rejected it, or Domibus gave up on it) has nothing to delete, so its row is
+  just removed. Uncertain and in-flight creates still need an operator.
+- **Rejected messages**: when the dispatcher rejects the RDF, the message is
+  forgotten, so the next sync sends a fresh one instead of tracking the
+  rejected message again.
 
 ### Why the state is written before each call
 

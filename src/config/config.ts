@@ -8,6 +8,9 @@ import { VALIDATION_TYPES } from "../domain/validation.js";
 export const VALIDATOR_DEFAULT_TIMEOUT_MS = 120000;
 export const EXTERNAL_VALIDATOR_DEFAULT_TIMEOUT_MS = 30000;
 export const VALIDATOR_REPORT_LIMIT_BYTES = 10 * 1024 * 1024;
+export const DEFAULT_MAX_DELETE_RATIO = 0.5;
+/** Accept-Language sent to the catalogue unless a run sets `language`. */
+export const CATALOGUE_LANGUAGE = "en-GB";
 
 const booleanValue = z
   .enum(["true", "false", "1", "0"])
@@ -25,22 +28,35 @@ const optionalString = z.preprocess(
   (value) => (value === "" ? undefined : value),
   z.string().min(1).optional(),
 );
+const blankAsUnset = (value: unknown) => (value === "" ? undefined : value);
+const versionName = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/);
 const envSchema = z.object({
   DATASET_CATALOGUE_RDF_URL: optionalUrl,
+  DATASET_CATALOGUE_TIMEOUT_MS: z.preprocess(
+    blankAsUnset,
+    z.coerce.number().int().positive().default(30000),
+  ),
   CONTROL_API_TOKEN: z.preprocess(
     (value) => (value === "" ? undefined : value),
     z.string().min(32).optional(),
   ),
   RELEASE8_VALIDATION_PROFILE: optionalString,
-  OPERATION_MODE: z.enum(OPERATION_MODES).default("sync_only"),
-  VALIDATION_MODE: z.enum(["shacl", "itb"]).default("shacl"),
-  VALIDATION_VERSION: z.preprocess(
-    (value) => (value === "" ? undefined : value),
+  RELEASE_VALIDATION_VERSION: z.preprocess(
+    blankAsUnset,
+    versionName.default("release-8"),
+  ),
+  RELEASE_VALIDATION_SHAPES_FILE: z.preprocess(
+    blankAsUnset,
     z
       .string()
-      .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/)
-      .optional(),
+      .refine((value) => value.includes("{version}"), {
+        message: "must contain {version}",
+      })
+      .default("validator/{version}/{accessLevel}.trig"),
   ),
+  OPERATION_MODE: z.enum(OPERATION_MODES).default("sync_only"),
+  VALIDATION_MODE: z.enum(["shacl", "itb"]).default("shacl"),
+  VALIDATION_VERSION: z.preprocess(blankAsUnset, versionName.optional()),
   METADATA_VALIDATOR_URL: optionalUrl,
   METADATA_VALIDATOR_SHAPES_FILE: optionalString,
   METADATA_VALIDATOR_PYTHON: optionalString,
@@ -78,6 +94,10 @@ const envSchema = z.object({
   POSTGRES_SCHEMA: schemaName.default("dataset_delivery"),
   SYNC_ENABLED: booleanValue,
   SYNC_SCHEDULE: z.string().min(1).default("*/15 * * * *"),
+  SYNC_MAX_DELETE_RATIO: z.preprocess(
+    blankAsUnset,
+    z.coerce.number().min(0).max(1).default(DEFAULT_MAX_DELETE_RATIO),
+  ),
 });
 
 export type CatalogueConfig = {
@@ -94,6 +114,7 @@ export type AppConfig = {
   metadataValidatorUrl?: string;
   metadataValidatorOptions?: import("../validation/metadata-validator.js").ValidatorOptions;
   release8ValidationProfile?: string;
+  releaseValidation: { version: string; shapesFile: string };
   port: number;
   host: string;
   dispatcher: {
@@ -108,7 +129,7 @@ export type AppConfig = {
   postgresUrl: string;
   postgresSchema: string;
   catalogue?: CatalogueConfig;
-  sync: { enabled: boolean; schedule: string };
+  sync: { enabled: boolean; schedule: string; maxDeleteRatio: number };
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -117,14 +138,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     parsed.DATASET_CATALOGUE_RDF_URL
       ? {
           url: parsed.DATASET_CATALOGUE_RDF_URL,
-          acceptLanguage: "en-GB",
-          requestTimeoutMs: EXTERNAL_VALIDATOR_DEFAULT_TIMEOUT_MS,
+          acceptLanguage: CATALOGUE_LANGUAGE,
+          requestTimeoutMs: parsed.DATASET_CATALOGUE_TIMEOUT_MS,
         }
       : undefined;
   return {
     ...(parsed.RELEASE8_VALIDATION_PROFILE
       ? { release8ValidationProfile: parsed.RELEASE8_VALIDATION_PROFILE }
       : {}),
+    releaseValidation: {
+      version: parsed.RELEASE_VALIDATION_VERSION,
+      shapesFile: parsed.RELEASE_VALIDATION_SHAPES_FILE,
+    },
     ...(parsed.CONTROL_API_TOKEN
       ? { controlApiToken: parsed.CONTROL_API_TOKEN }
       : {}),
@@ -163,6 +188,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     postgresUrl: parsed.POSTGRES_URL,
     postgresSchema: parsed.POSTGRES_SCHEMA,
     ...(catalogue ? { catalogue } : {}),
-    sync: { enabled: parsed.SYNC_ENABLED, schedule: parsed.SYNC_SCHEDULE },
+    sync: {
+      enabled: parsed.SYNC_ENABLED,
+      schedule: parsed.SYNC_SCHEDULE,
+      maxDeleteRatio: parsed.SYNC_MAX_DELETE_RATIO,
+    },
   };
 }

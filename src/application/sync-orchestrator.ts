@@ -23,11 +23,16 @@ import {
   type ResolveRun,
 } from "./run-options.js";
 
-import type { OperationMode } from "../config/config.js";
+import {
+  DEFAULT_MAX_DELETE_RATIO,
+  type OperationMode,
+} from "../config/config.js";
 import { CATALOGUE_SOURCE } from "../domain/source-system.js";
 
 export class SyncAlreadyRunningError extends Error {}
 export class ValidationUnavailableError extends Error {}
+/** The catalogue would remove more stored datasets than the delete limit allows. */
+export class DeleteLimitExceededError extends Error {}
 const emptyCounts = (): RunCounts => ({
   datasetsSeen: 0,
   datasetsCreated: 0,
@@ -80,17 +85,23 @@ export class SyncOrchestrator {
     private readonly validator?: MetadataValidator,
     private readonly operationMode: OperationMode = "sync_only",
     private readonly resolveRun?: ResolveRun,
+    private readonly maxDeleteRatio = DEFAULT_MAX_DELETE_RATIO,
   ) {}
 
   async trigger(
     datasetId?: string,
-    options: RunOptions = {},
+    runOptions: RunOptions = {},
   ): Promise<SyncRun> {
+    const { allowMassDelete = false, ...options } = runOptions;
     const mode: OperationMode = options.operationMode ?? this.operationMode;
     if (this.active)
       throw new SyncAlreadyRunningError("A synchronization is already running");
     this.active = true;
     try {
+      if (allowMassDelete && (datasetId || mode === "validate_only"))
+        throw new InvalidRunOptionsError(
+          "allowMassDelete applies only to a full synchronization",
+        );
       if (
         !this.resolveRun &&
         Object.keys(options).some((key) => key !== "operationMode")
@@ -111,6 +122,8 @@ export class SyncOrchestrator {
         throw new ValidationUnavailableError(
           "A metadata validator (local or METADATA_VALIDATOR_URL) is required for validation runs",
         );
+      if (allowMassDelete && context.settings)
+        context.settings = { ...context.settings, allowMassDelete };
       const run = context.settings
         ? await this.runs.create(
             randomUUID(),
@@ -124,32 +137,36 @@ export class SyncOrchestrator {
             context.persistenceNamespace,
           );
       const progress: RunProgress = { counts: emptyCounts(), reports: [] };
-      void this.execute(run.runId, datasetId, context, progress).catch(
-        async (error) => {
-          this.active = false;
-          const message =
-            error instanceof Error
-              ? error.message
-              : "Unknown background sync error";
-          try {
-            await this.runs.finish(
-              run.runId,
-              "failed",
-              progress.counts,
-              `Background sync finalization failed: ${message}`,
-              progress.reports.map((report) => ({
-                ...report,
-                sourceSystem: context.persistenceNamespace,
-              })),
-            );
-          } catch (persistenceError) {
-            console.error("Could not persist background sync failure", {
-              runId: run.runId,
-              error: persistenceError,
-            });
-          }
-        },
-      );
+      void this.execute(
+        run.runId,
+        datasetId,
+        context,
+        progress,
+        allowMassDelete,
+      ).catch(async (error) => {
+        this.active = false;
+        const message =
+          error instanceof Error
+            ? error.message
+            : "Unknown background sync error";
+        try {
+          await this.runs.finish(
+            run.runId,
+            "failed",
+            progress.counts,
+            `Background sync finalization failed: ${message}`,
+            progress.reports.map((report) => ({
+              ...report,
+              sourceSystem: context.persistenceNamespace,
+            })),
+          );
+        } catch (persistenceError) {
+          console.error("Could not persist background sync failure", {
+            runId: run.runId,
+            error: persistenceError,
+          });
+        }
+      });
       return run;
     } catch (error) {
       this.active = false;
@@ -166,6 +183,7 @@ export class SyncOrchestrator {
     datasetId: string | undefined,
     context: RunContext,
     progress: RunProgress,
+    allowMassDelete: boolean,
   ): Promise<void> {
     const { mode, catalogue, validator, persistenceNamespace } = context;
     const { counts, reports } = progress;
@@ -196,7 +214,14 @@ export class SyncOrchestrator {
               });
             }
           }
-        } else await this.synchronize(counts, datasetId, reports, context);
+        } else
+          await this.synchronize(
+            counts,
+            datasetId,
+            reports,
+            context,
+            allowMassDelete,
+          );
       });
       if (result === null)
         throw new SyncAlreadyRunningError(
@@ -235,6 +260,7 @@ export class SyncOrchestrator {
     datasetId: string | undefined,
     reports: SyncRun["reports"],
     context: RunContext,
+    allowMassDelete: boolean,
   ): Promise<void> {
     const { mode, catalogue, validator, persistenceNamespace, dispatcher } =
       context;
@@ -244,6 +270,16 @@ export class SyncOrchestrator {
       ? [await catalogue.getDataset(datasetId)]
       : await catalogue.listDatasets();
     counts.datasetsSeen = datasets.length;
+    // Decide deletions before delivering anything: a wrong or truncated
+    // catalogue must stop the run before it creates, updates or deletes.
+    const deletedIds = datasetId
+      ? []
+      : await this.plannedDeletions(
+          repository,
+          catalogue,
+          datasets.length,
+          allowMassDelete,
+        );
 
     for (const dataset of datasets) {
       try {
@@ -271,23 +307,35 @@ export class SyncOrchestrator {
       }
     }
 
-    if (!datasetId) {
-      const knownIds = await repository.listDatasetIds();
-      const deletedIds = await catalogue.listDeletedDatasetIds(knownIds);
-      for (const deletedId of deletedIds) {
-        try {
-          await delivery.delete(deletedId);
-          counts.datasetsDeleted++;
-        } catch (error) {
-          recordDeliveryError(
-            counts,
-            reports,
-            deletedId,
-            error,
-            "Delete failed",
-          );
-        }
+    for (const deletedId of deletedIds) {
+      try {
+        await delivery.delete(deletedId);
+        counts.datasetsDeleted++;
+      } catch (error) {
+        recordDeliveryError(counts, reports, deletedId, error, "Delete failed");
       }
     }
+  }
+
+  private async plannedDeletions(
+    repository: SyncStateRepository,
+    catalogue: CatalogueClient,
+    catalogueSize: number,
+    allowMassDelete: boolean,
+  ): Promise<string[]> {
+    const knownIds = await repository.listDatasetIds();
+    const deletedIds = await catalogue.listDeletedDatasetIds(knownIds);
+    if (!deletedIds.length || allowMassDelete) return deletedIds;
+    const advice =
+      'Check DATASET_CATALOGUE_RDF_URL. If the removals are intended, run a sync with {"allowMassDelete": true}. Nothing was created, updated or deleted.';
+    if (catalogueSize === 0)
+      throw new DeleteLimitExceededError(
+        `The catalogue lists no datasets, so all ${deletedIds.length} stored datasets would be deleted. ${advice}`,
+      );
+    if (deletedIds.length > knownIds.length * this.maxDeleteRatio)
+      throw new DeleteLimitExceededError(
+        `Refusing to delete ${deletedIds.length} of ${knownIds.length} stored datasets: SYNC_MAX_DELETE_RATIO allows at most ${Math.round(this.maxDeleteRatio * 100)}%. ${advice}`,
+      );
+    return deletedIds;
   }
 }

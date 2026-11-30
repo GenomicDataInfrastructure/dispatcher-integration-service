@@ -406,6 +406,84 @@ describe("DatasetDeliveryService", () => {
       domibusMessageId: null,
     });
   });
+
+  it("resends a create after the dispatcher rejected the previous message", async () => {
+    const { service, dispatcher, repo } = setup();
+    dispatcher.track.mockRejectedValueOnce(
+      new DispatcherError(
+        "National Dispatcher rejected RDF validation",
+        "validation",
+        422,
+      ),
+    );
+    await expect(service.synchronize("dataset-1", "bad")).rejects.toThrow();
+    expect(await repo.get("dataset-1")).toMatchObject({
+      status: "failed",
+      dispatcherDatabaseId: null,
+    });
+
+    const result = await service.synchronize("dataset-1", "fixed");
+
+    expect(dispatcher.create).toHaveBeenCalledTimes(2);
+    expect(dispatcher.track).toHaveBeenLastCalledWith(
+      "db-1",
+      expect.any(Function),
+    );
+    expect(result.state.status).toBe("delivered");
+  });
+  it("records a create the dispatcher refused outright as failed, not uncertain", async () => {
+    const { service, dispatcher, repo } = setup();
+    dispatcher.create.mockRejectedValueOnce(
+      new DispatcherError(
+        "National Dispatcher rejected RDF validation",
+        "validation",
+        422,
+      ),
+    );
+    await expect(service.synchronize("dataset-1", "bad")).rejects.toThrow();
+    expect(await repo.get("dataset-1")).toMatchObject({ status: "failed" });
+  });
+  it.each([
+    ["rejected", { status: "failed", dispatcherDatabaseId: null }],
+    [
+      "abandoned by Domibus",
+      { status: "SEND_FAILURE", dispatcherDatabaseId: "db-x" },
+    ],
+  ])(
+    "removes a %s create that never reached Central Platform without a dispatcher call",
+    async (_label, state) => {
+      const { service, dispatcher, repo } = setup({
+        datasetId: "dataset-1",
+        operation: "create",
+        centralPlatformObjectId: null,
+        ...state,
+      });
+      await expect(service.delete("dataset-1")).resolves.toEqual({
+        deleted: true,
+      });
+      expect(dispatcher.delete).not.toHaveBeenCalled();
+      expect(repo.remove).toHaveBeenCalledWith("dataset-1");
+    },
+  );
+  it.each([
+    { status: "uncertain", dispatcherDatabaseId: null },
+    { status: "WAITING_FOR_RETRY", dispatcherDatabaseId: "db-x" },
+    { status: "failed", dispatcherDatabaseId: "db-x" },
+  ])(
+    "keeps a create that may have reached Central Platform ($status)",
+    async (state) => {
+      const { service, repo } = setup({
+        datasetId: "dataset-1",
+        operation: "create",
+        centralPlatformObjectId: null,
+        ...state,
+      });
+      await expect(service.delete("dataset-1")).rejects.toThrow(
+        "no verified Central Platform object ID",
+      );
+      expect(repo.remove).not.toHaveBeenCalled();
+    },
+  );
 });
 
 it.each(["create", "update"] as const)(

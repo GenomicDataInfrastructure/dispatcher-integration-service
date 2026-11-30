@@ -183,7 +183,11 @@ body that changes the validation of that run only:
 | `ehds-api`             | `METADATA_VALIDATOR_URL` with the ITB protocol.               |
 
 `validationVersion` and `validationType` can also be set per run;
-`release8-local` accepts only `release-8`. A validator other than `configured`
+`release8-local` uses `RELEASE_VALIDATION_VERSION` (default `release-8`) and
+accepts only that configured version. Its bundle is read from
+`RELEASE_VALIDATION_SHAPES_FILE` (default `validator/{version}/{accessLevel}.trig`).
+Build it with `.venv/bin/python validator/build_release8.py <version>`; the
+Docker image builds it automatically. A validator other than `configured`
 generates its own profile. A missing local bundle or unconfigured endpoint is
 rejected with `400` before a run is created, as are validation options combined
 with `sync_only`. URLs, file paths, profiles and limits can never be set per

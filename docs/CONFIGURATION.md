@@ -65,15 +65,33 @@ database user that can access only its own schema.
 
 ## Catalogue and scheduling
 
-| Variable                    | Default                             | Description                                                                                                                                                |
-| --------------------------- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DATASET_CATALOGUE_RDF_URL` | unset, but **required in practice** | URL of the complete catalogue RDF export. The service fails to start without it. It must be a single, non-paginated export that contains a `dcat:Catalog`. |
-| `SYNC_ENABLED`              | `true`                              | Run syncs on a schedule. Accepts `true`, `false`, `1`, `0`. Manual syncs through the API work either way.                                                  |
-| `SYNC_SCHEDULE`             | `*/15 * * * *`                      | Five-field cron expression (minute, hour, day of month, month, day of week), evaluated in the server's local time.                                         |
+| Variable                       | Default                             | Description                                                                                                                                                |
+| ------------------------------ | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DATASET_CATALOGUE_RDF_URL`    | unset, but **required in practice** | URL of the complete catalogue RDF export. The service fails to start without it. It must be a single, non-paginated export that contains a `dcat:Catalog`. |
+| `SYNC_ENABLED`                 | `true`                              | Run syncs on a schedule. Accepts `true`, `false`, `1`, `0`. Manual syncs through the API work either way.                                                  |
+| `SYNC_SCHEDULE`                | `*/15 * * * *`                      | Five-field cron expression (minute, hour, day of month, month, day of week), evaluated in the server's local time.                                         |
+| `DATASET_CATALOGUE_TIMEOUT_MS` | `30000`                             | Maximum time to download the catalogue export.                                                                                                             |
+| `SYNC_MAX_DELETE_RATIO`        | `0.5`                               | Largest share (0 to 1) of stored datasets one sync may delete. See [Delete limit](#delete-limit).                                                          |
 
 The scheduler supports a limited cron syntax per field: `*`, `*/n`, a single
 number, or a comma-separated list of those (for example `0,30 * * * *`).
 Ranges such as `1-5` are **not** supported.
+
+### Delete limit
+
+A sync deletes every stored dataset that is missing from the catalogue. To stop
+a wrong `DATASET_CATALOGUE_RDF_URL` or a truncated export from removing
+everything, a full sync fails **before it creates, updates or deletes anything**
+when:
+
+- the catalogue lists no datasets while datasets are stored, or
+- it would delete more than `SYNC_MAX_DELETE_RATIO` of the stored datasets
+  (default: more than half; removing 1 of 2 is allowed, 2 of 2 is not).
+
+Responses that are not a usable catalogue (HTTP errors, timeouts, HTML pages,
+RDF without a `dcat:Catalog`, paginated exports) already fail the run before
+any change. When the removals are intended, run one sync with
+`{"allowMassDelete": true}`.
 
 ## Operation mode
 
@@ -108,6 +126,8 @@ That does not change the configured default.
 | `METADATA_VALIDATOR_PROFILE`         | generated                                        | Label stored with each report to identify the ruleset. When unset, it is generated from a SHA-256 hash of the shapes file (`shacl`) or endpoint (`itb`). Set it only to name a verified ruleset.                 |
 | `METADATA_VALIDATOR_TIMEOUT_MS`      | `120000`                                         | Maximum time for one validation. The local worker is killed when it runs out.                                                                                                                                    |
 | `RELEASE8_VALIDATION_PROFILE`        | unset                                            | Exact profile label that counts as a Health DCAT-AP Release 8 assessment on the dashboard. Leave unset until you run the complete, verified Release 8 rules; while unset, the dashboard shows "Not assessed".    |
+| `RELEASE_VALIDATION_VERSION`         | `release-8`                                      | Release used by the `release8-local` per-run validator, and built into the Docker image (`--build-arg RELEASE_VALIDATION_VERSION=…`). Letters, digits, `.`, `_`, `-`.                                            |
+| `RELEASE_VALIDATION_SHAPES_FILE`     | `validator/{version}/{accessLevel}.trig`         | Bundle path for `release8-local`. Must contain `{version}`; independent of `METADATA_VALIDATOR_SHAPES_FILE`.                                                                                                     |
 
 ### Local SHACL setup
 
@@ -147,13 +167,14 @@ control token is sent.
 `POST /api/v1/sync` and `POST /api/v1/sync/dataset/:datasetId` accept an
 optional JSON body that applies to that run only:
 
-| Field               | Values                                                                          |
-| ------------------- | ------------------------------------------------------------------------------- |
-| `operationMode`     | `validate_only`, `validate_and_sync`, `sync_only`                               |
-| `validator`         | `configured` (default), `local-shacl`, `release8-local`, `ehds-api`             |
-| `validationVersion` | Version for the `{version}` template; `release8-local` accepts only `release-8` |
-| `validationType`    | `auto`, `public`, `non-public`, `restricted`                                    |
-| `language`          | Language tag sent to the catalogue, e.g. `en-GB` (default), `fr-LU`             |
+| Field               | Values                                                                                                                 |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `operationMode`     | `validate_only`, `validate_and_sync`, `sync_only`                                                                      |
+| `validator`         | `configured` (default), `local-shacl`, `release8-local`, `ehds-api`                                                    |
+| `validationVersion` | Version for the `{version}` template; `release8-local` accepts only `RELEASE_VALIDATION_VERSION`                       |
+| `validationType`    | `auto`, `public`, `non-public`, `restricted`                                                                           |
+| `language`          | Language tag sent to the catalogue; defaults to `en-GB`. Changing it changes the metadata text, so datasets are resent |
+| `allowMassDelete`   | `true` lifts the [delete limit](#delete-limit) for one full sync                                                       |
 
 Validation fields are rejected together with `sync_only`. URLs, file paths,
 credentials and limits can never be set per request. `?mode=validate_only` is a
@@ -166,7 +187,6 @@ body.
 | --------------------------- | --------------------------------- |
 | Request body size           | 1 MB                              |
 | Local validator report size | 10 MB                             |
-| Catalogue download timeout  | 30 seconds                        |
 | Catalogue `Accept-Language` | `en-GB` unless overridden per run |
 | PostgreSQL connection pool  | 10 connections                    |
 

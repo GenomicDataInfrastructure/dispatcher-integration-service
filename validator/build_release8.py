@@ -1,24 +1,31 @@
 # SPDX-FileCopyrightText: 2026 PNED G.I.E.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Build offline, explicitly adapted Release 8 bundles from verified originals."""
+"""Build offline, explicitly adapted release bundles from verified originals.
+
+Usage: build_release8.py [release]   (default: release-8, or $RELEASE_VALIDATION_VERSION)
+The release directory under validator/ must hold upstream/ and skos.rdf.
+"""
 import hashlib
 import json
+import os
+import sys
 from pathlib import Path
 
 from rdflib import Dataset, Graph, OWL, SH, URIRef
 
-ROOT = Path(__file__).resolve().parent / 'release-8'
+VALIDATOR = Path(__file__).resolve().parent
 
 
-def build():
-    upstream = ROOT / 'upstream'
+def build(release):
+    root = VALIDATOR / release
+    upstream = root / 'upstream'
     manifest = json.loads((upstream / 'manifest.json').read_text())
     for item in manifest['files']:
         raw = (upstream / item['file']).read_bytes()
         if hashlib.sha256(raw).hexdigest() != item['sha256']:
             raise ValueError(f"Upstream checksum mismatch: {item['file']}")
-    skos = (ROOT / 'skos.rdf').read_bytes()
+    skos = (root / 'skos.rdf').read_bytes()
     if hashlib.sha256(skos).hexdigest() != 'e79633b8d0564816cee8a99f5c9acf9a0e6fc7257c7209acd684ecad53a89dd6':
         raise ValueError('SKOS checksum mismatch')
     config = dict(
@@ -74,11 +81,12 @@ def build():
             load(relative.strip())
         if corrections != [f'shapes/{level}-shapes.ttl']:
             raise ValueError(f'Unexpected correction set: {corrections}')
-        output = ROOT / f'{level}.trig'
+        output = root / f'{level}.trig'
         bundle.serialize(output, format='trig')
         print(f'{level}: {len(shapes)} shape triples, {len(dependencies)} dependency triples; '
               f'{len(corrections)} explicit sh:property -> sh:node corrections')
 
 
 if __name__ == '__main__':
-    build()
+    build(sys.argv[1] if len(sys.argv) > 1
+          else os.environ.get('RELEASE_VALIDATION_VERSION') or 'release-8')

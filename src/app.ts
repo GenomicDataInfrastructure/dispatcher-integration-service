@@ -82,6 +82,7 @@ export async function buildApp(
       validator,
       config.operationMode,
       createRunResolver(config, fetchImpl),
+      config.sync.maxDeleteRatio,
     );
     await registerSyncRoutes(app, orchestrator);
     if (config.sync.enabled) {

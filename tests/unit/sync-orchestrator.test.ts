@@ -11,6 +11,129 @@ import {
 } from "../../src/application/sync-orchestrator.js";
 
 describe("SyncOrchestrator", () => {
+  it("does not delete stored datasets when the catalogue RDF endpoint fails", async () => {
+    const runs: any = {
+      create: vi.fn(async (runId: string) => ({ runId, status: "queued" })),
+      setRunning: vi.fn(),
+      withSyncLock: vi.fn(async (work: () => Promise<void>) => {
+        await work();
+        return true;
+      }),
+      finish: vi.fn(),
+    };
+    const repository = { listDatasetIds: vi.fn(async () => ["kept"]) };
+    const catalogue = {
+      listDatasets: vi.fn(async () => {
+        throw new Error("Catalogue returned HTTP 503");
+      }),
+      listDeletedDatasetIds: vi.fn(async () => ["kept"]),
+    };
+    const dispatcher = { create: vi.fn(), update: vi.fn(), delete: vi.fn() };
+    const orchestrator = new SyncOrchestrator(
+      catalogue as any,
+      { forSource: vi.fn(() => repository) } as any,
+      runs,
+      dispatcher as any,
+    );
+
+    await orchestrator.trigger();
+    await vi.waitFor(() => expect(runs.finish).toHaveBeenCalled());
+
+    expect(catalogue.listDeletedDatasetIds).not.toHaveBeenCalled();
+    expect(dispatcher.delete).not.toHaveBeenCalled();
+    expect(runs.finish).toHaveBeenCalledWith(
+      expect.any(String),
+      "failed",
+      expect.objectContaining({ datasetsDeleted: 0 }),
+      "Catalogue returned HTTP 503",
+      [],
+    );
+  });
+
+  it("deletes only the dataset removed from a complete catalogue and updates changed RDF", async () => {
+    const runs: any = {
+      create: vi.fn(async (runId: string) => ({ runId, status: "queued" })),
+      setRunning: vi.fn(),
+      withSyncLock: vi.fn(async (work: () => Promise<void>) => {
+        await work();
+        return true;
+      }),
+      finish: vi.fn(),
+    };
+    const state = { listDatasetIds: vi.fn(async () => ["kept", "removed"]) };
+    const catalogue = {
+      listDatasets: vi.fn(async () => [
+        { datasetId: "kept", rdf: "<dataset>changed</dataset>" },
+      ]),
+      listDeletedDatasetIds: vi.fn(async (knownIds: string[]) =>
+        knownIds.filter((id) => id === "removed"),
+      ),
+    };
+    const dispatcher = { create: vi.fn(), update: vi.fn(), delete: vi.fn() };
+    const remove = vi
+      .spyOn(DatasetDeliveryService.prototype, "delete")
+      .mockResolvedValue({ deleted: true });
+    const repository = {
+      listDatasetIds: state.listDatasetIds,
+      withDatasetLock: async (_id: string, work: (repo: any) => unknown) =>
+        work(repository),
+      get: vi.fn(async (id: string) =>
+        id === "kept"
+          ? {
+              datasetId: "kept",
+              checksum: "previous-checksum",
+              status: "delivered",
+              centralPlatformObjectId: "central-kept",
+            }
+          : {
+              datasetId: id,
+              status: "delivered",
+              centralPlatformObjectId: "central-removed",
+            },
+      ),
+      save: vi.fn(async (_id: string, update: any) => ({
+        datasetId: "kept",
+        retryCount: 0,
+        ...update,
+      })),
+      remove: vi.fn(async () => undefined),
+    };
+    dispatcher.update = vi.fn(async () => "db-update");
+    dispatcher.delete = vi.fn(async () => ({
+      databaseId: "db-delete",
+      alreadyGone: false,
+    }));
+    (dispatcher as any).track = vi.fn(async () => "corr");
+    (dispatcher as any).verify = vi.fn(async () => "central-kept");
+    const states = { forSource: vi.fn(() => repository) };
+
+    try {
+      await new SyncOrchestrator(
+        catalogue as any,
+        states as any,
+        runs,
+        dispatcher as any,
+      ).trigger();
+      await vi.waitFor(() => expect(runs.finish).toHaveBeenCalled());
+
+      expect(dispatcher.update).toHaveBeenCalledWith(
+        "central-kept",
+        "<dataset>changed</dataset>",
+      );
+      expect(remove).toHaveBeenCalledTimes(1);
+      expect(remove).toHaveBeenCalledWith("removed");
+      expect(runs.finish).toHaveBeenCalledWith(
+        expect.any(String),
+        "completed",
+        expect.objectContaining({ datasetsUpdated: 1, datasetsDeleted: 1 }),
+        null,
+        [],
+      );
+    } finally {
+      remove.mockRestore();
+    }
+  });
+
   it("prevents overlapping catalogue runs", async () => {
     let release!: () => void;
     const blocked = new Promise<void>((resolve) => (release = resolve));
@@ -249,7 +372,9 @@ describe("in-flight Domibus deliveries", () => {
       listDeletedDatasetIds: vi.fn(async () => ["gone"]),
     };
     const states: any = {
-      forSource: vi.fn(() => ({ listDatasetIds: vi.fn(async () => []) })),
+      forSource: vi.fn(() => ({
+        listDatasetIds: vi.fn(async () => ["ok", "retrying", "broken", "gone"]),
+      })),
     };
     try {
       await new SyncOrchestrator(catalogue, states, runs, {} as any).trigger();

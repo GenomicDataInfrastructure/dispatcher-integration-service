@@ -9,6 +9,7 @@ import { loadConfig } from "../../src/config/config.js";
 import { buildApp } from "../../src/app.js";
 import { createRunResolver } from "../../src/application/resolve-run.js";
 import { SyncRunRepository } from "../../src/persistence/postgres/sync-run-repository.js";
+import { InvalidRunOptionsError } from "../../src/application/run-options.js";
 
 const token = "dynamic-run-test-token-at-least-32-characters";
 function config() {
@@ -182,6 +183,53 @@ describe("per-run API options", () => {
       }
     },
   );
+
+  it("uses the configured release for the release-local bundle", async () => {
+    const { fetchImpl } = setup();
+    const bundleDir = await mkdtemp(join(tmpdir(), "release-bundle-"));
+    const releaseDir = join(bundleDir, "validator", "release-9");
+    await mkdir(releaseDir, { recursive: true });
+    await Promise.all(
+      ["public", "non-public", "restricted"].map((level) =>
+        copyFile(
+          "validator/example-shapes.ttl",
+          join(releaseDir, `${level}.trig`),
+        ),
+      ),
+    );
+    try {
+      const configured = {
+        ...config(),
+        releaseValidation: {
+          version: "release-9",
+          shapesFile: join(
+            bundleDir,
+            "validator",
+            "{version}",
+            "{accessLevel}.trig",
+          ),
+        },
+      };
+      const resolve = createRunResolver(configured, fetchImpl as typeof fetch);
+      await expect(
+        resolve({
+          operationMode: "validate_only",
+          validator: "release8-local",
+        }),
+      ).resolves.toMatchObject({
+        settings: { validationVersion: "release-9" },
+      });
+      await expect(
+        resolve({
+          operationMode: "validate_only",
+          validator: "release8-local",
+          validationVersion: "release-8",
+        }),
+      ).rejects.toBeInstanceOf(InvalidRunOptionsError);
+    } finally {
+      await rm(bundleDir, { recursive: true, force: true });
+    }
+  });
 
   it("preserves delivery state under the default namespace and ties dispatcher validation to the selected mode", async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () =>

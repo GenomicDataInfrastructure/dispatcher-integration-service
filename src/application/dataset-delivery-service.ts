@@ -41,6 +41,21 @@ const keepsAwaitingStatus = (state: SyncState, error: unknown): boolean =>
     (error instanceof DispatcherError &&
       (error.kind === "timeout" || error.kind === "network")));
 
+/** The dispatcher definitively refused the message; nothing was forwarded. */
+const isRejection = (error: unknown): boolean =>
+  error instanceof DispatcherError && error.kind === "validation";
+
+/**
+ * True when a create definitely never reached Central Platform: the dispatcher
+ * rejected it, or Domibus gave up on the message. Uncertain or in-flight
+ * creates are excluded because the dataset may exist centrally.
+ */
+const neverReachedCentralPlatform = (state: SyncState): boolean =>
+  state.operation === "create" &&
+  !state.centralPlatformObjectId &&
+  (isTerminalDomibusStatus(state.status) ||
+    (state.status === "failed" && !state.dispatcherDatabaseId));
+
 const checksum = (rdf: string) =>
   createHash("sha256").update(rdf).digest("hex");
 
@@ -100,12 +115,13 @@ export class DatasetDeliveryService {
     try {
       databaseId = await this.dispatcher.create(rdf);
     } catch (error) {
+      // Only a definite rejection proves the create was not accepted.
       const state = await this.recordFailure(
         repo,
         datasetId,
         error,
         "create",
-        true,
+        !isRejection(error),
       );
       this.throwWithDeliveryContext(error, state);
     }
@@ -180,6 +196,10 @@ export class DatasetDeliveryService {
         throw new DeliveryConflictError(
           "A delete may already have been accepted; inspect status before retrying",
         );
+      if (neverReachedCentralPlatform(existing)) {
+        await repo.remove(datasetId);
+        return { deleted: true };
+      }
       if (!existing.centralPlatformObjectId)
         throw new DeliveryConflictError(
           "Dataset has no verified Central Platform object ID",
@@ -346,6 +366,11 @@ export class DatasetDeliveryService {
       error instanceof Error ? error.message : "Unknown delivery error";
     const current = uncertain ? null : await repo.get(datasetId);
     return repo.save(datasetId, {
+      // A rejected message is finished: forget it so the next sync sends a
+      // fresh one instead of tracking the rejected message again.
+      ...(isRejection(error)
+        ? { dispatcherDatabaseId: null, correlationId: null }
+        : {}),
       operation,
       status: uncertain
         ? "uncertain"

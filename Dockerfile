@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 PNED G.I.E.
 # SPDX-License-Identifier: Apache-2.0
 
+ARG RELEASE_VALIDATION_VERSION=release-8
+
 FROM node:24-alpine AS build
 WORKDIR /app
 COPY package*.json ./
@@ -8,12 +10,26 @@ RUN npm ci
 COPY . .
 RUN npm run build
 
-FROM node:24-alpine
+# Generate the offline release bundles from the pinned upstream resources.
+FROM node:24-alpine AS rules
+ARG RELEASE_VALIDATION_VERSION
 WORKDIR /app
 RUN apk add --no-cache python3 py3-pip
-COPY validator ./validator
+COPY validator/requirements.txt ./validator/
 RUN python3 -m venv /opt/validator && /opt/validator/bin/pip install --no-cache-dir -r validator/requirements.txt
+COPY validator ./validator
+RUN /opt/validator/bin/python validator/build_release8.py "$RELEASE_VALIDATION_VERSION"
+
+FROM node:24-alpine
+ARG RELEASE_VALIDATION_VERSION
+WORKDIR /app
+RUN apk add --no-cache python3
+COPY --from=rules /opt/validator /opt/validator
+# Runtime needs only the worker and the generated bundles, not the upstream sources.
+COPY validator/validate.py validator/requirements.txt validator/example-shapes.ttl ./validator/
+COPY --from=rules /app/validator/${RELEASE_VALIDATION_VERSION}/*.trig ./validator/${RELEASE_VALIDATION_VERSION}/
 ENV METADATA_VALIDATOR_PYTHON=/opt/validator/bin/python
+ENV RELEASE_VALIDATION_VERSION=${RELEASE_VALIDATION_VERSION}
 ENV NODE_ENV=production
 COPY package*.json ./
 RUN npm ci --omit=dev

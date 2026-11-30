@@ -20,7 +20,7 @@ missing SKOS ontology. `skos.rdf` was downloaded from
 https://www.w3.org/2009/08/skos-reference/skos.rdf (W3C); its SHA-256 is pinned in
 the builder. The configured EUVOC exclusion remains in effect. No runtime network
 access is required. Generated TriG files are ignored by Git; build them before
-starting the application or building its Docker image.
+starting the application locally. The Docker image builds them itself.
 
 Each file contains separate shapes and dependency graphs. The worker adds the
 preloaded ontology/vocabulary triples to the submitted data, and validates with
