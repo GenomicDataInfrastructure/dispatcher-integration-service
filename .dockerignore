@@ -1,0 +1,11 @@
+node_modules
+dist
+coverage
+.git
+.env
+
+.venv/
+__pycache__/
+
+# Bundles are generated inside the image build.
+validator/*/*.trig
