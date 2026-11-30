@@ -27,7 +27,7 @@
     "zod": "^4.1.12"
   },
   "devDependencies": {
-    "@eslint/js": "^9.38.0",
+    "@eslint/js": "^10.0.1",
     "@types/jsonld": "^1.5.15",
     "@types/node": "^24.10.0",
     "@types/pg": "^8.15.6",
