@@ -1,0 +1,25 @@
+# Sourcery configuration: https://docs.sourcery.ai/Reference/Configuration/sourcery-yaml/
+# Reviews come from the Sourcery GitHub App, which must be installed for this repository.
+
+version: "1"
+
+ignore:
+  - node_modules/
+  - dist/
+  - coverage/
+  - .venv/
+  - validator/release-8/
+  - package-lock.json
+
+rule_settings:
+  enable:
+    - default
+  rule_types:
+    - refactoring
+    - suggestion
+    - comment
+  python_version: "3.11"
+
+github:
+  ignore_labels:
+    - sourcery-ignore
