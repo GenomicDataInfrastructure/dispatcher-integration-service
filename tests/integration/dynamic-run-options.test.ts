@@ -135,7 +135,11 @@ describe("per-run API options", () => {
         validationMode: "shacl",
         language: "en-GB",
       });
-      await vi.waitFor(() => expect(runs.finish).toHaveBeenCalledTimes(2));
+      // This run spawns the local Python SHACL validator, which can take
+      // well over vi.waitFor's 1s default on a cold CI runner.
+      await vi.waitFor(() => expect(runs.finish).toHaveBeenCalledTimes(2), {
+        timeout: 10_000,
+      });
       expect(states.forSource).not.toHaveBeenCalled();
       expect(
         fetchImpl.mock.calls.filter(([url]) =>
