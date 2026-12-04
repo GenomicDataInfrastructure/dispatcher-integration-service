@@ -30,10 +30,6 @@ const optionalString = z.preprocess(
 );
 const blankAsUnset = (value: unknown) => (value === "" ? undefined : value);
 const versionName = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/);
-/**
- * Comma-separated list of standard URIs. Blank entries (from stray commas or
- * an empty value) are ignored; every other entry must be a valid URI.
- */
 const uriList = z.preprocess(
   (value) =>
     typeof value === "string"
@@ -128,10 +124,7 @@ export type CatalogueConfig = {
   url: string;
   acceptLanguage: string;
   requestTimeoutMs: number;
-  /**
-   * Standard URIs a dataset must declare with dct:conformsTo (at least one) to
-   * be part of the catalogue. Empty or unset: no filter.
-   */
+  /** dct:conformsTo URIs; a dataset must match one. Unset: no filter. */
   conformsTo?: string[];
 };
 

@@ -125,9 +125,8 @@ export class SyncOrchestrator {
         );
       if (allowMassDelete && context.settings)
         context.settings = { ...context.settings, allowMassDelete };
-      // Look up a single dataset before accepting the run, so one that is
-      // absent from the catalogue (or filtered out by DATASET_CONFORMS_TO)
-      // is rejected with 404 and no run is recorded or sent.
+      // Look up before recording the run, so an absent or filtered-out
+      // dataset gets 404 instead of a failed run.
       const selected = datasetId
         ? await context.catalogue.getDataset(datasetId)
         : undefined;

@@ -84,20 +84,9 @@ function serialize(quads: Quad[]): string {
   return `<?xml version="1.0" encoding="utf-8"?>\n<rdf:RDF xmlns:rdf="${RDF}" ${declarations}>\n${descriptions.join("\n")}\n</rdf:RDF>`;
 }
 
-export type CatalogueFilter = {
-  /**
-   * Keep only datasets with a dct:conformsTo to at least one of these URIs.
-   * Empty or omitted: keep every dataset.
-   */
-  conformsTo?: readonly string[];
-};
+export type CatalogueFilter = { conformsTo?: readonly string[] };
 
-/**
- * Extract every catalogue dataset that passes the filter. Datasets that fail
- * it are left out as if absent from the catalogue, so a full sync neither
- * creates nor updates them, a single-dataset sync gets 404, and datasets
- * delivered earlier are planned for deletion (within the delete limit).
- */
+/** Datasets that fail the filter are left out, as if absent from the catalogue. */
 export async function parseCatalogue(
   parser: RdfXmlParser,
   filter: CatalogueFilter = {},
