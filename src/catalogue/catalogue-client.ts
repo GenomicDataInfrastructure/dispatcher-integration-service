@@ -100,7 +100,9 @@ export class CatalogueClient {
           validateUri: false,
         });
         parser.end(rdf);
-        return await parseCatalogue(parser);
+        return await parseCatalogue(parser, {
+          conformsTo: this.config.conformsTo ?? [],
+        });
       } catch (error) {
         throw new CatalogueError(
           `Invalid RDF catalogue: ${error instanceof Error ? error.message : String(error)}`,

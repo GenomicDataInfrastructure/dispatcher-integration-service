@@ -85,7 +85,8 @@ curl http://localhost:8080/api/v1/sync/<runId>
 
 A sync request returns `202` with the run ID, its `mode` and `status`, and the
 run continues in the background. Only one run can be active; a second request
-gets `409`.
+gets `409`. A single-dataset request returns `404` if the dataset is absent
+from the catalogue or filtered out by `DATASET_CONFORMS_TO`.
 
 A run's `status` is `queued`, `running`, `completed` or `failed`. `completed`
 means processing finished, but individual datasets can still have failed: check

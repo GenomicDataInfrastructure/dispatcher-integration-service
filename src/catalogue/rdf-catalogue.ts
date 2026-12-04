@@ -14,6 +14,7 @@ type Term = {
 };
 const RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const DCAT = "http://www.w3.org/ns/dcat#";
+const DCT_CONFORMS_TO = "http://purl.org/dc/terms/conformsTo";
 const key = (term: Term) => `${term.termType}:${term.value}`;
 const escapeXml = (value: string) =>
   value
@@ -83,9 +84,25 @@ function serialize(quads: Quad[]): string {
   return `<?xml version="1.0" encoding="utf-8"?>\n<rdf:RDF xmlns:rdf="${RDF}" ${declarations}>\n${descriptions.join("\n")}\n</rdf:RDF>`;
 }
 
+export type CatalogueFilter = {
+  /**
+   * Keep only datasets with a dct:conformsTo to at least one of these URIs.
+   * Empty or omitted: keep every dataset.
+   */
+  conformsTo?: readonly string[];
+};
+
+/**
+ * Extract every catalogue dataset that passes the filter. Datasets that fail
+ * it are left out as if absent from the catalogue, so a full sync neither
+ * creates nor updates them, a single-dataset sync gets 404, and datasets
+ * delivered earlier are planned for deletion (within the delete limit).
+ */
 export async function parseCatalogue(
   parser: RdfXmlParser,
+  filter: CatalogueFilter = {},
 ): Promise<MetadataDataset[]> {
+  const conformsTo = new Set(filter.conformsTo ?? []);
   const quads: Quad[] = [];
   const outgoing = new Map<string, Quad[]>();
   const seen = new Set<string>();
@@ -153,6 +170,16 @@ export async function parseCatalogue(
       throw new Error(
         `Catalogue has no embedded dataset metadata for ${dataset.value}`,
       );
+    if (
+      conformsTo.size &&
+      !properties.some(
+        (q) =>
+          q.predicate.value === DCT_CONFORMS_TO &&
+          q.object.termType === "NamedNode" &&
+          conformsTo.has(q.object.value),
+      )
+    )
+      continue;
     const selected: Quad[] = [];
     const visited = new Set<string>();
     const pending = [datasetKey];

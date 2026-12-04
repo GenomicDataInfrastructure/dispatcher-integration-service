@@ -5,6 +5,7 @@ import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
 import { registerSyncRoutes } from "../../src/api/sync-routes.js";
 import { SyncOrchestrator } from "../../src/application/sync-orchestrator.js";
+import { CatalogueError } from "../../src/catalogue/catalogue-client.js";
 
 describe("sync run operation modes", () => {
   it.each([
@@ -25,8 +26,14 @@ describe("sync run operation modes", () => {
         withSyncLock: vi.fn(async () => null),
         finish: vi.fn(),
       };
+      const catalogue: any = {
+        getDataset: vi.fn(async (datasetId: string) => ({
+          datasetId,
+          rdf: "",
+        })),
+      };
       const orchestrator = new SyncOrchestrator(
-        {} as any,
+        catalogue,
         {} as any,
         runs,
         {} as any,
@@ -83,6 +90,46 @@ describe("sync run operation modes", () => {
       });
       expect(response.statusCode).toBe(400);
       expect(runs.create).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("returns 404 for a dataset absent from the catalogue (or filtered out) before creating a run", async () => {
+    const runs: any = { create: vi.fn() };
+    const dispatcher: any = { create: vi.fn(), update: vi.fn() };
+    const catalogue: any = {
+      getDataset: vi.fn(async (datasetId: string) => {
+        throw new CatalogueError(
+          `Dataset ${datasetId} is absent from the catalogue`,
+          "protocol",
+          404,
+        );
+      }),
+    };
+    const orchestrator = new SyncOrchestrator(
+      catalogue,
+      {} as any,
+      runs,
+      dispatcher,
+    );
+    const app = Fastify();
+    await registerSyncRoutes(app, orchestrator);
+    try {
+      const response = await app.inject({
+        method: "POST",
+        url: `/api/v1/sync/dataset/${encodeURIComponent("https://ex.lu/ds/x")}`,
+      });
+      expect(response.statusCode).toBe(404);
+      expect(response.json()).toMatchObject({ error: "dataset_not_found" });
+      expect(runs.create).not.toHaveBeenCalled();
+      expect(dispatcher.create).not.toHaveBeenCalled();
+      // The orchestrator is free for the next run.
+      const retry = await app.inject({
+        method: "POST",
+        url: "/api/v1/sync/dataset/other",
+      });
+      expect(retry.statusCode).toBe(404);
     } finally {
       await app.close();
     }

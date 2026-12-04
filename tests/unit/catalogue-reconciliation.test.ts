@@ -10,20 +10,27 @@ import { CatalogueClient } from "../../src/catalogue/catalogue-client.js";
 import { SyncOrchestrator } from "../../src/application/sync-orchestrator.js";
 import { InvalidRunOptionsError } from "../../src/application/run-options.js";
 import type { RunOptions } from "../../src/application/run-options.js";
+import type { CatalogueConfig } from "../../src/config/config.js";
 
 const CATALOGUE_URL = "https://catalogue.example/catalogue";
 const head = `<?xml version="1.0"?><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dcat="http://www.w3.org/ns/dcat#" xmlns:dct="http://purl.org/dc/terms/">`;
 
-type Dataset = { id: string; title: string; reversed?: boolean };
+type Dataset = {
+  id: string;
+  title: string;
+  reversed?: boolean;
+  conformsTo?: string[];
+};
 function catalogueRdf(datasets: Dataset[], catalogue = "https://ex.lu/cat") {
   const links = datasets
     .map((d) => `<dcat:dataset rdf:resource="${d.id}"/>`)
     .join("");
   const bodies = datasets
-    .map(({ id, title, reversed }) => {
+    .map(({ id, title, reversed, conformsTo = [] }) => {
       const props = [
         `<dct:title>${title}</dct:title>`,
         `<dct:publisher><dct:Agent><dct:identifier>pub</dct:identifier></dct:Agent></dct:publisher>`,
+        ...conformsTo.map((uri) => `<dct:conformsTo rdf:resource="${uri}"/>`),
       ];
       if (reversed) props.reverse();
       return `<dcat:Dataset rdf:about="${id}">${props.join("")}</dcat:Dataset>`;
@@ -34,6 +41,13 @@ function catalogueRdf(datasets: Dataset[], catalogue = "https://ex.lu/cat") {
 
 function harness() {
   let body = "";
+  // Mutable so a test can change DATASET_CONFORMS_TO between runs while the
+  // stored delivery state is kept, as on a restart with new configuration.
+  const catalogueConfig: CatalogueConfig = {
+    url: CATALOGUE_URL,
+    acceptLanguage: "en-GB",
+    requestTimeoutMs: 1000,
+  };
   const fetchImpl = vi.fn(
     async () =>
       new Response(body, {
@@ -78,10 +92,7 @@ function harness() {
     finish: vi.fn(),
   };
   const orchestrator = new SyncOrchestrator(
-    new CatalogueClient(
-      { url: CATALOGUE_URL, acceptLanguage: "en-GB", requestTimeoutMs: 1000 },
-      fetchImpl,
-    ),
+    new CatalogueClient(catalogueConfig, fetchImpl),
     repository,
     runs,
     dispatcher,
@@ -95,7 +106,7 @@ function harness() {
     const [, status, counts, error] = runs.finish.mock.calls[0];
     return { status, counts, error };
   };
-  return { sync, rows, dispatcher, orchestrator };
+  return { sync, rows, dispatcher, orchestrator, catalogueConfig };
 }
 
 const A = { id: "https://ex.lu/ds/a", title: "A" };
@@ -204,5 +215,83 @@ describe("catalogue reconciliation", () => {
 
     expect(run.counts).toMatchObject({ datasetsSkipped: 2 });
     expect(dispatcher.update).not.toHaveBeenCalled();
+  });
+});
+
+describe("DATASET_CONFORMS_TO filter", () => {
+  const COMPLIANT = "http://data.gdi.eu/core/p2/1MGCompliant";
+  const COHORT = "http://data.gdi.eu/core/p2/1MGCohort";
+  const C = { id: "https://ex.lu/ds/c", title: "C" };
+  const D = { id: "https://ex.lu/ds/d", title: "D" };
+
+  it("delivers only datasets that conform to at least one standard", async () => {
+    const { sync, rows, dispatcher, catalogueConfig } = harness();
+    catalogueConfig.conformsTo = [COMPLIANT, COHORT];
+
+    const run = await sync(
+      catalogueRdf([
+        { ...A, conformsTo: [COMPLIANT] },
+        { ...B, conformsTo: [COHORT] },
+        { ...C, conformsTo: [COMPLIANT, COHORT] },
+        D,
+      ]),
+    );
+
+    expect(run).toMatchObject({
+      status: "completed",
+      counts: { datasetsCreated: 3 },
+    });
+    expect(dispatcher.create).toHaveBeenCalledTimes(3);
+    expect([...rows.keys()]).toEqual([A.id, B.id, C.id]);
+  });
+
+  it("deletes a delivered dataset that no longer passes the filter", async () => {
+    const { sync, rows, dispatcher, catalogueConfig } = harness();
+    catalogueConfig.conformsTo = [COMPLIANT, COHORT];
+    await sync(
+      catalogueRdf([
+        { ...A, conformsTo: [COMPLIANT] },
+        { ...B, conformsTo: [COHORT] },
+      ]),
+    );
+    const centralB = rows.get(B.id).centralPlatformObjectId;
+
+    const run = await sync(
+      catalogueRdf([{ ...A, conformsTo: [COMPLIANT] }, B]),
+    );
+
+    expect(run).toMatchObject({
+      status: "completed",
+      counts: { datasetsDeleted: 1, datasetsSkipped: 1 },
+    });
+    expect(dispatcher.delete).toHaveBeenCalledExactlyOnceWith(centralB);
+    expect([...rows.keys()]).toEqual([A.id]);
+  });
+
+  it("applies the delete limit when the filter is first turned on, until allowMassDelete", async () => {
+    const { sync, rows, dispatcher, catalogueConfig } = harness();
+    const catalogue = catalogueRdf([{ ...A, conformsTo: [COMPLIANT] }, B, C]);
+    expect((await sync(catalogue)).counts).toMatchObject({
+      datasetsCreated: 3,
+    });
+
+    catalogueConfig.conformsTo = [COMPLIANT, COHORT];
+    const blocked = await sync(catalogue);
+
+    expect(blocked.status).toBe("failed");
+    expect(blocked.error).toContain("Refusing to delete 2 of 3");
+    expect(blocked.error).toContain("DATASET_CONFORMS_TO");
+    expect(dispatcher.create).not.toHaveBeenCalled();
+    expect(dispatcher.update).not.toHaveBeenCalled();
+    expect(dispatcher.delete).not.toHaveBeenCalled();
+    expect(rows.size).toBe(3);
+
+    const cleanup = await sync(catalogue, { allowMassDelete: true });
+
+    expect(cleanup).toMatchObject({
+      status: "completed",
+      counts: { datasetsDeleted: 2, datasetsSkipped: 1 },
+    });
+    expect([...rows.keys()]).toEqual([A.id]);
   });
 });
