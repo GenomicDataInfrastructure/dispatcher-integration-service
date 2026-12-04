@@ -30,12 +30,32 @@ const optionalString = z.preprocess(
 );
 const blankAsUnset = (value: unknown) => (value === "" ? undefined : value);
 const versionName = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/);
+const uriList = z.preprocess(
+  (value) =>
+    typeof value === "string"
+      ? value
+          .split(",")
+          .map((entry) => entry.trim())
+          .filter(Boolean)
+      : (value ?? []),
+  z.array(z.string()).superRefine((entries, ctx) => {
+    entries.forEach((entry, index) => {
+      if (!URL.canParse(entry))
+        ctx.addIssue({
+          code: "custom",
+          path: [index],
+          message: `${entry} is not a valid URI; expected a comma-separated list of absolute URIs`,
+        });
+    });
+  }),
+);
 const envSchema = z.object({
   DATASET_CATALOGUE_RDF_URL: optionalUrl,
   DATASET_CATALOGUE_TIMEOUT_MS: z.preprocess(
     blankAsUnset,
     z.coerce.number().int().positive().default(30000),
   ),
+  DATASET_CONFORMS_TO: uriList,
   CONTROL_API_TOKEN: z.preprocess(
     (value) => (value === "" ? undefined : value),
     z.string().min(32).optional(),
@@ -104,6 +124,8 @@ export type CatalogueConfig = {
   url: string;
   acceptLanguage: string;
   requestTimeoutMs: number;
+  /** dct:conformsTo URIs; a dataset must match one. Unset: no filter. */
+  conformsTo?: string[];
 };
 
 export type OperationMode = (typeof OPERATION_MODES)[number];
@@ -140,6 +162,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
           url: parsed.DATASET_CATALOGUE_RDF_URL,
           acceptLanguage: CATALOGUE_LANGUAGE,
           requestTimeoutMs: parsed.DATASET_CATALOGUE_TIMEOUT_MS,
+          ...(parsed.DATASET_CONFORMS_TO.length
+            ? { conformsTo: parsed.DATASET_CONFORMS_TO }
+            : {}),
         }
       : undefined;
   return {

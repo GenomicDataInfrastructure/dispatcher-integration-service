@@ -14,6 +14,7 @@ import type {
 } from "../persistence/postgres/sync-run-repository.js";
 import type { SyncStateRepository } from "../persistence/postgres/sync-state-repository.js";
 import type { CatalogueClient } from "../catalogue/catalogue-client.js";
+import type { MetadataDataset } from "../domain/metadata-dataset.js";
 import { DatasetDeliveryService } from "./dataset-delivery-service.js";
 
 import {
@@ -124,6 +125,11 @@ export class SyncOrchestrator {
         );
       if (allowMassDelete && context.settings)
         context.settings = { ...context.settings, allowMassDelete };
+      // Look up before recording the run, so an absent or filtered-out
+      // dataset gets 404 instead of a failed run.
+      const selected = datasetId
+        ? await context.catalogue.getDataset(datasetId)
+        : undefined;
       const run = context.settings
         ? await this.runs.create(
             randomUUID(),
@@ -139,7 +145,7 @@ export class SyncOrchestrator {
       const progress: RunProgress = { counts: emptyCounts(), reports: [] };
       void this.execute(
         run.runId,
-        datasetId,
+        selected,
         context,
         progress,
         allowMassDelete,
@@ -180,7 +186,7 @@ export class SyncOrchestrator {
 
   private async execute(
     runId: string,
-    datasetId: string | undefined,
+    selected: MetadataDataset | undefined,
     context: RunContext,
     progress: RunProgress,
     allowMassDelete: boolean,
@@ -191,8 +197,8 @@ export class SyncOrchestrator {
       const result = await this.runs.withSyncLock(async () => {
         await this.runs.setRunning(runId);
         if (mode === "validate_only") {
-          const datasets = datasetId
-            ? [await catalogue.getDataset(datasetId)]
+          const datasets = selected
+            ? [selected]
             : await catalogue.listDatasets();
           counts.datasetsSeen = datasets.length;
           for (const dataset of datasets) {
@@ -217,7 +223,7 @@ export class SyncOrchestrator {
         } else
           await this.synchronize(
             counts,
-            datasetId,
+            selected,
             reports,
             context,
             allowMassDelete,
@@ -257,7 +263,7 @@ export class SyncOrchestrator {
 
   private async synchronize(
     counts: RunCounts,
-    datasetId: string | undefined,
+    selected: MetadataDataset | undefined,
     reports: SyncRun["reports"],
     context: RunContext,
     allowMassDelete: boolean,
@@ -266,13 +272,11 @@ export class SyncOrchestrator {
       context;
     const repository = this.states.forSource(persistenceNamespace);
     const delivery = new DatasetDeliveryService(repository, dispatcher);
-    const datasets = datasetId
-      ? [await catalogue.getDataset(datasetId)]
-      : await catalogue.listDatasets();
+    const datasets = selected ? [selected] : await catalogue.listDatasets();
     counts.datasetsSeen = datasets.length;
     // Decide deletions before delivering anything: a wrong or truncated
     // catalogue must stop the run before it creates, updates or deletes.
-    const deletedIds = datasetId
+    const deletedIds = selected
       ? []
       : await this.plannedDeletions(
           repository,
@@ -327,7 +331,7 @@ export class SyncOrchestrator {
     const deletedIds = await catalogue.listDeletedDatasetIds(knownIds);
     if (!deletedIds.length || allowMassDelete) return deletedIds;
     const advice =
-      'Check DATASET_CATALOGUE_RDF_URL. If the removals are intended, run a sync with {"allowMassDelete": true}. Nothing was created, updated or deleted.';
+      'Check DATASET_CATALOGUE_RDF_URL and DATASET_CONFORMS_TO. If the removals are intended, run a sync with {"allowMassDelete": true}. Nothing was created, updated or deleted.';
     if (catalogueSize === 0)
       throw new DeleteLimitExceededError(
         `The catalogue lists no datasets, so all ${deletedIds.length} stored datasets would be deleted. ${advice}`,

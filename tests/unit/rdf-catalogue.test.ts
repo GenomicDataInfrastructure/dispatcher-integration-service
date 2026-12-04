@@ -117,3 +117,87 @@ it("rejects malformed XML and incomplete inventories before deletion reconciliat
     "No dcat:Catalog",
   );
 });
+
+const COMPLIANT = "http://data.gdi.eu/core/p2/1MGCompliant";
+const COHORT = "http://data.gdi.eu/core/p2/1MGCohort";
+const conformanceCatalogue = (datasets: Record<string, string[]>) => {
+  const ids = Object.keys(datasets);
+  return `${header}
+<dcat:Catalog rdf:about="https://example/catalog">${ids.map((id) => `<dcat:dataset rdf:resource="https://example/${id}"/>`).join("")}</dcat:Catalog>
+${ids
+  .map(
+    (id) =>
+      `<dcat:Dataset rdf:about="https://example/${id}"><dct:title>${id}</dct:title>${datasets[id]!.map((uri) => `<dct:conformsTo rdf:resource="${uri}"/>`).join("")}</dcat:Dataset>`,
+  )
+  .join("\n")}
+</rdf:RDF>`;
+};
+const mixed = conformanceCatalogue({
+  compliant: [COMPLIANT],
+  cohort: [COHORT],
+  both: [COMPLIANT, COHORT],
+  other: ["http://data.gdi.eu/core/p2/Other"],
+  none: [],
+});
+async function extractFiltered(xml: string, conformsTo?: string[]) {
+  const parser = new RdfXmlParser({ validateUri: false });
+  parser.end(xml);
+  return (await parseCatalogue(parser, conformsTo ? { conformsTo } : {})).map(
+    (d) => d.datasetId.replace("https://example/", ""),
+  );
+}
+
+it.each([undefined, []])(
+  "keeps every dataset when the conformance filter is %j",
+  async (conformsTo) => {
+    expect(await extractFiltered(mixed, conformsTo)).toEqual([
+      "compliant",
+      "cohort",
+      "both",
+      "other",
+      "none",
+    ]);
+  },
+);
+it("keeps datasets that conform to at least one configured standard", async () => {
+  expect(await extractFiltered(mixed, [COMPLIANT, COHORT])).toEqual([
+    "compliant",
+    "cohort",
+    "both",
+  ]);
+  expect(await extractFiltered(mixed, [COHORT])).toEqual(["cohort", "both"]);
+});
+it("matches only dct:conformsTo on the dataset itself, not a literal or linked resource", async () => {
+  const xml = `${header}
+<dcat:Catalog rdf:about="https://example/catalog"><dcat:dataset rdf:resource="https://example/literal"/><dcat:dataset rdf:resource="https://example/linked"/></dcat:Catalog>
+<dcat:Dataset rdf:about="https://example/literal"><dct:conformsTo>${COMPLIANT}</dct:conformsTo></dcat:Dataset>
+<dcat:Dataset rdf:about="https://example/linked"><dcat:distribution rdf:resource="https://example/dist"/></dcat:Dataset>
+<dcat:Distribution rdf:about="https://example/dist"><dct:conformsTo rdf:resource="${COMPLIANT}"/></dcat:Distribution>
+</rdf:RDF>`;
+  expect(await extractFiltered(xml, [COMPLIANT])).toEqual([]);
+});
+it("treats filtered-out datasets as absent: 404 on single selection and planned for deletion", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(
+    async () =>
+      new Response(mixed, {
+        headers: { "Content-Type": "application/rdf+xml" },
+      }),
+  );
+  const client = new CatalogueClient(
+    { ...config, conformsTo: [COMPLIANT, COHORT] },
+    fetchImpl,
+  );
+  expect((await client.getDataset("https://example/both")).datasetId).toBe(
+    "https://example/both",
+  );
+  await expect(client.getDataset("https://example/none")).rejects.toMatchObject(
+    { statusCode: 404 },
+  );
+  expect(await client.listDatasets()).toHaveLength(3);
+  expect(
+    await client.listDeletedDatasetIds([
+      "https://example/compliant",
+      "https://example/other",
+    ]),
+  ).toEqual(["https://example/other"]);
+});

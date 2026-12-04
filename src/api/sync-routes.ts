@@ -3,6 +3,7 @@
 
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
+import { CatalogueError } from "../catalogue/catalogue-client.js";
 import {
   SyncAlreadyRunningError,
   SyncOrchestrator,
@@ -50,6 +51,14 @@ function errorReply(error: unknown, reply: FastifyReply) {
     return reply
       .code(503)
       .send({ error: "validation_unavailable", message: error.message });
+  if (error instanceof CatalogueError)
+    return reply.code(error.statusCode).send({
+      error:
+        error.statusCode === 404
+          ? "dataset_not_found"
+          : "catalogue_unavailable",
+      message: error.message,
+    });
   reply.log.error({ err: error }, "Synchronization request failed");
   return reply.code(500).send({ error: "internal_error" });
 }

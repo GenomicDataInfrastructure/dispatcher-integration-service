@@ -71,20 +71,54 @@ database user that can access only its own schema.
 | `SYNC_ENABLED`                 | `true`                              | Run syncs on a schedule. Accepts `true`, `false`, `1`, `0`. Manual syncs through the API work either way.                                                  |
 | `SYNC_SCHEDULE`                | `*/15 * * * *`                      | Five-field cron expression (minute, hour, day of month, month, day of week), evaluated in the server's local time.                                         |
 | `DATASET_CATALOGUE_TIMEOUT_MS` | `30000`                             | Maximum time to download the catalogue export.                                                                                                             |
+| `DATASET_CONFORMS_TO`          | unset (no filter)                   | Comma-separated standard URIs. Only datasets that conform to at least one are delivered. See [Conformance filter](#conformance-filter).                    |
 | `SYNC_MAX_DELETE_RATIO`        | `0.5`                               | Largest share (0 to 1) of stored datasets one sync may delete. See [Delete limit](#delete-limit).                                                          |
 
 The scheduler supports a limited cron syntax per field: `*`, `*/n`, a single
 number, or a comma-separated list of those (for example `0,30 * * * *`).
 Ranges such as `1-5` are **not** supported.
 
+### Conformance filter
+
+`DATASET_CONFORMS_TO` limits delivery to datasets that declare conformance to
+at least one listed standard with `dct:conformsTo` on the `dcat:Dataset`
+itself, for example:
+
+```xml
+<dct:conformsTo rdf:resource="http://data.gdi.eu/core/p2/1MGCompliant"/>
+```
+
+```dotenv
+DATASET_CONFORMS_TO=http://data.gdi.eu/core/p2/1MGCompliant,http://data.gdi.eu/core/p2/1MGCohort
+```
+
+URIs are matched exactly. Blank entries are ignored; any other entry that is
+not a valid absolute URI stops the service at startup. Empty or unset means no
+filter: every catalogue dataset is delivered.
+
+A dataset that does not pass the filter is treated as **absent from the
+catalogue**:
+
+- a full sync neither creates nor updates it;
+- `POST /api/v1/sync/dataset/:datasetId` returns `404` and sends nothing;
+- if it was delivered earlier, the next full sync deletes it, subject to the
+  [delete limit](#delete-limit).
+
+Turning the filter on for a catalogue that was synced without it can remove
+many datasets at once. If that exceeds `SYNC_MAX_DELETE_RATIO`, the sync fails
+before changing anything; once the filter is confirmed, run one sync with
+`{"allowMassDelete": true}` to perform the cleanup.
+
 ### Delete limit
 
-A sync deletes every stored dataset that is missing from the catalogue. To stop
-a wrong `DATASET_CATALOGUE_RDF_URL` or a truncated export from removing
+A sync deletes every stored dataset that is missing from the catalogue,
+including datasets left out by the [conformance filter](#conformance-filter).
+To stop a wrong `DATASET_CATALOGUE_RDF_URL`, an overly strict
+`DATASET_CONFORMS_TO` or a truncated export from removing
 everything, a full sync fails **before it creates, updates or deletes anything**
 when:
 
-- the catalogue lists no datasets while datasets are stored, or
+- the catalogue lists no datasets (after filtering) while datasets are stored, or
 - it would delete more than `SYNC_MAX_DELETE_RATIO` of the stored datasets
   (default: more than half; removing 1 of 2 is allowed, 2 of 2 is not).
 
@@ -198,6 +232,7 @@ The service refuses to start when:
   value has the wrong format.
 - `CONTROL_API_TOKEN` is set but shorter than 32 characters.
 - `DATASET_CATALOGUE_RDF_URL` is missing.
+- `DATASET_CONFORMS_TO` contains an entry that is not a valid URI.
 - `OPERATION_MODE` validates, but there is no validator: `VALIDATION_MODE=shacl`
   without `METADATA_VALIDATOR_SHAPES_FILE`, or `itb` without
   `METADATA_VALIDATOR_URL`.

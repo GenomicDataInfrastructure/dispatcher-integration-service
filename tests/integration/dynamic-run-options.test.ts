@@ -322,3 +322,33 @@ describe("per-run API options", () => {
     expect((await repository.get("id"))?.settings).toBeUndefined();
   });
 });
+
+describe("per-run catalogue clients", () => {
+  it("apply the DATASET_CONFORMS_TO filter, also with a run-specific language", async () => {
+    const compliant = "http://data.gdi.eu/core/p2/1MGCompliant";
+    const filtered = loadConfig({
+      DISPATCHER_URL: "https://dispatcher.example",
+      DISPATCHER_API_KEY: "private-key",
+      POSTGRES_URL: "postgres://localhost/test",
+      DATASET_CATALOGUE_RDF_URL: "https://catalogue.example/catalogue.rdf",
+      DATASET_CONFORMS_TO: compliant,
+    });
+    const rdf = `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dcat="http://www.w3.org/ns/dcat#" xmlns:dct="http://purl.org/dc/terms/"><dcat:Catalog rdf:about="https://catalogue.example"><dcat:dataset rdf:resource="https://catalogue.example/in"/><dcat:dataset rdf:resource="https://catalogue.example/out"/></dcat:Catalog><dcat:Dataset rdf:about="https://catalogue.example/in"><dct:conformsTo rdf:resource="${compliant}"/></dcat:Dataset><dcat:Dataset rdf:about="https://catalogue.example/out"/></rdf:RDF>`;
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(rdf, {
+          headers: { "Content-Type": "application/rdf+xml" },
+        }),
+    ) as unknown as typeof fetch;
+    const resolve = createRunResolver(filtered, fetchImpl);
+    for (const request of [{}, { language: "fr" }]) {
+      const { catalogue } = await resolve(request);
+      expect(
+        (await catalogue.listDatasets()).map((dataset) => dataset.datasetId),
+      ).toEqual(["https://catalogue.example/in"]);
+      await expect(
+        catalogue.getDataset("https://catalogue.example/out"),
+      ).rejects.toMatchObject({ statusCode: 404 });
+    }
+  });
+});

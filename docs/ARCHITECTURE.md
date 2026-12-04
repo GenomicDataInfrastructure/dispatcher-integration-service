@@ -76,7 +76,10 @@ by `POST /api/v1/sync`.
    request body if given, otherwise from configuration. The resolved settings
    are stored with the run so the history stays accurate if config changes later.
 3. **Record the run.** A row is created in `sync_runs` and the API returns
-   `202 Accepted` with the run ID. The rest happens in the background.
+   `202 Accepted` with the run ID. The rest happens in the background. A
+   single-dataset request first looks the dataset up in the catalogue: if it
+   is absent (or filtered out, see step 5), the API returns `404` and no run is
+   recorded.
 4. **Take the cluster-wide lock.** The run takes a PostgreSQL advisory lock, so
    if several instances share a database only one of them synchronizes at a time.
 5. **Download the catalogue.** The full catalogue RDF is fetched once. Each
@@ -87,7 +90,11 @@ by `POST /api/v1/sync`.
    language tags, datatypes and blank-node relationships. It is serialized from
    its canonical (RDFC-1.0) form, so the same metadata always produces the same
    RDF/XML and checksum, whatever order the catalogue returns triples in. Invalid IRIs in the metadata are passed on unchanged, and
-   validation may reject them.
+   validation may reject them. If `DATASET_CONFORMS_TO` is set, only datasets
+   with a `dct:conformsTo` to at least one listed standard are kept; the rest
+   are treated as absent from the catalogue, so they are not created or
+   updated, and ones delivered earlier are deleted in step 8. Per-run
+   catalogue clients apply the same filter.
 6. **Process each dataset**, one at a time, depending on the operation mode:
    - `validate_only`: validate and store the report. Nothing is sent.
    - `validate_and_sync`: validate first; a dataset with a `Violation` (or a
@@ -96,8 +103,8 @@ by `POST /api/v1/sync`.
 7. **Deliver** (see the next section). If the RDF's SHA-256 checksum matches
    the last delivered version, the dataset is skipped.
 8. **Delete removed datasets.** On a full run (not a single-dataset run),
-   any dataset the service delivered before that is no longer in the catalogue
-   is deleted from the dispatcher. The deletions are worked out right after the
+   any dataset the service delivered before that is no longer in the catalogue,
+   or no longer passes the conformance filter, is deleted from the dispatcher. The deletions are worked out right after the
    catalogue is read: if the catalogue is empty, or more than
    `SYNC_MAX_DELETE_RATIO` of stored datasets would go, the run fails before
    any create, update or delete (see the
@@ -229,7 +236,7 @@ Setup and details are in [VALIDATION.md](VALIDATION.md).
 | `GET /ready`                             | none  | Readiness: PostgreSQL is reachable (503 otherwise).                                                     |
 | `GET /api/v1/monitoring`                 | none  | Data behind the dashboard: grouped counts, sync health, the attention list, deliveries and run history. |
 | `POST /api/v1/sync`                      | token | Start a full catalogue sync. Optional JSON body for per-run options.                                    |
-| `POST /api/v1/sync/dataset/:datasetId`   | token | Sync one dataset from the catalogue. No deletions.                                                      |
+| `POST /api/v1/sync/dataset/:datasetId`   | token | Sync one dataset from the catalogue. No deletions. 404 if absent or filtered out.                       |
 | `GET /api/v1/sync/:runId`                | none  | Run status, counters, reports and settings.                                                             |
 | `GET /api/v1/datasets/:datasetId/status` | none  | Delivery state of one catalogue dataset (URL-encoded dataset URI). 404 if none is recorded.             |
 
@@ -239,7 +246,7 @@ wrong or missing token returns 401. GET endpoints are open, so put the service
 behind your normal access boundary if status data should be private.
 
 Common error responses: 400 invalid request or run options, 404 unknown run
-or dataset, 409 a sync is already running, 503 controls disabled or validator
+or dataset, 502/504 catalogue unreachable on a single-dataset request, 409 a sync is already running, 503 controls disabled or validator
 unavailable. `?mode=validate_only` on a sync request is a shortcut for the body
 `{"operationMode":"validate_only"}`.
 
