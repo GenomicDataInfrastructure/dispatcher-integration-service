@@ -328,6 +328,59 @@ function viewButton(label, action) {
   button.addEventListener("click", action);
   return button;
 }
+/** The last path segment of a URI, for example 1MGCompliant. */
+function shortUri(uri) {
+  return (
+    String(uri)
+      .replace(/[/#]+$/, "")
+      .split(/[/#]/)
+      .pop() || uri
+  );
+}
+
+function orList(values) {
+  return values.length > 1
+    ? values.slice(0, -1).join(", ") + " or " + values[values.length - 1]
+    : values[0];
+}
+
+/** The delivery settings the dashboard lists, as [label, value, full value or undefined]. */
+function contextFields(data) {
+  const filters = data.catalogueFilters || {};
+  const profiles = filters.metadataProfiles || [];
+  const conformsTo = filters.conformsTo || [];
+  return [
+    ["Operation mode", data.operationMode],
+    [
+      "Validation",
+      (data.validationMode || "unspecified") +
+        (data.validationVersion ? " (" + data.validationVersion + ")" : ""),
+    ],
+    [
+      "Metadata profile",
+      profiles.length
+        ? orList(profiles) + " (recorded by CKAN at harvest)"
+        : "Any (no filter)",
+    ],
+    [
+      "Conforms to",
+      conformsTo.length ? orList(conformsTo.map(shortUri)) : "Any (no filter)",
+      conformsTo.length ? conformsTo.join("\n") : undefined,
+    ],
+    ["Release 8 rule profile", data.release8Profile || "Not configured"],
+  ];
+}
+
+function drawContext(data) {
+  const list = el("context-fields");
+  list.replaceChildren();
+  for (const [label, value, title] of contextFields(data)) {
+    const dd = node("dd", value);
+    if (title) dd.title = title;
+    list.append(node("dt", label), dd);
+  }
+}
+
 function showDataset(state, operationMode, release8Profile) {
   const content = node("div");
   const delivery = node("section", undefined, "detail-section");
@@ -601,17 +654,7 @@ async function refresh() {
     el("attention").textContent = summary.attention;
     drawHealth(data.health, summary);
     drawAttention(data.attention);
-    el("delivery-context").textContent =
-      "Default operation mode: " +
-      data.operationMode +
-      ". Default validation: " +
-      (data.validationMode || "unspecified") +
-      (data.validationVersion ? " (" + data.validationVersion + ")" : "") +
-      ". Delivery acknowledgements do not establish Release 8 compliance.";
-    el("compliance-context").textContent = data.release8Profile
-      ? "Release 8 results require this exact rule profile and a matching metadata checksum: " +
-        data.release8Profile
-      : "Release 8 compliance: Not assessed. No Release 8 rule profile is configured. Demonstration checks are not compliance assessments.";
+    drawContext(data);
     drawRuns(data.runs);
     drawStates(data.deliveries, data.operationMode, data.release8Profile);
     document.querySelectorAll("details").forEach((d) => {

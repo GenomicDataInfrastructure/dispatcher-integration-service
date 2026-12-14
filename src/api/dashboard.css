@@ -185,6 +185,10 @@ h2 {
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
+.context-fields {
+  grid-template-columns: max-content 1fr;
+  gap: 2px 24px;
+}
 .validation-context p {
   margin: 6px 0 0;
   color: #53667d;

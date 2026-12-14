@@ -14,6 +14,7 @@ following a run and reading one dataset's delivery state.
 | **Sync One Dataset**   | `sync_only` sync of the dataset in `datasetId`. No deletions.   |
 | **Get Sync Run**       | Status, counters and reports of the last started run (`runId`). |
 | **Get Dataset Status** | Stored delivery state of the dataset in `datasetId`.            |
+| **Profile Datasets**   | CKAN datasets harvested with `metadataProfile` (read-only).     |
 
 The sync requests write to the National Dispatcher and need the control token.
 Send requests one at a time; running the whole collection starts a full sync.
@@ -28,6 +29,8 @@ Send requests one at a time; running the whole collection starts a full sync.
 4. Set the `CONTROL_API_TOKEN` secret to the service's token, and `datasetId`
    to a URL-encoded catalogue dataset URI, for example
    `https%3A%2F%2Fcatalogue.example%2Fdataset%2F1`.
+   For **Profile Datasets**, set `ckanUrl` to `DATASET_CATALOGUE_API_URL` and
+   `metadataProfile` to a profile such as `healthdcat_r8`.
 
 ## Checking one dataset end to end
 

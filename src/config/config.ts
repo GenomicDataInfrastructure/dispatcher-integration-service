@@ -49,6 +49,23 @@ const uriList = z.preprocess(
     });
   }),
 );
+const profileList = z.preprocess(
+  (value) =>
+    typeof value === "string"
+      ? value
+          .split(",")
+          .map((entry) => entry.trim())
+          .filter(Boolean)
+      : (value ?? []),
+  z.array(
+    z
+      .string()
+      .regex(
+        /^[A-Za-z0-9_.-]+$/,
+        "is not a valid metadata profile name; expected letters, digits, '_', '.' or '-', for example healthdcat_r8",
+      ),
+  ),
+);
 const envSchema = z.object({
   DATASET_CATALOGUE_RDF_URL: optionalUrl,
   DATASET_CATALOGUE_TIMEOUT_MS: z.preprocess(
@@ -56,6 +73,8 @@ const envSchema = z.object({
     z.coerce.number().int().positive().default(30000),
   ),
   DATASET_CONFORMS_TO: uriList,
+  DATASET_METADATA_PROFILES: profileList,
+  DATASET_CATALOGUE_API_URL: optionalUrl,
   CONTROL_API_TOKEN: z.preprocess(
     (value) => (value === "" ? undefined : value),
     z.string().min(32).optional(),
@@ -119,6 +138,19 @@ const envSchema = z.object({
     z.coerce.number().min(0).max(1).default(DEFAULT_MAX_DELETE_RATIO),
   ),
 });
+const checkedEnvSchema = envSchema.superRefine((env, ctx) => {
+  if (
+    env.DATASET_CATALOGUE_RDF_URL &&
+    env.DATASET_METADATA_PROFILES.length &&
+    !env.DATASET_CATALOGUE_API_URL
+  )
+    ctx.addIssue({
+      code: "custom",
+      path: ["DATASET_CATALOGUE_API_URL"],
+      message:
+        "is required when DATASET_METADATA_PROFILES is set; give the CKAN base URL, for example https://catalogue.portal.gdi.lu",
+    });
+});
 
 export type CatalogueConfig = {
   url: string;
@@ -126,6 +158,10 @@ export type CatalogueConfig = {
   requestTimeoutMs: number;
   /** dct:conformsTo URIs; a dataset must match one. Unset: no filter. */
   conformsTo?: string[];
+  /** CKAN metadata_profile names; a dataset must have one. Unset: no filter. */
+  metadataProfiles?: string[];
+  /** CKAN base URL for the profile search; set with metadataProfiles. */
+  apiUrl?: string;
 };
 
 export type OperationMode = (typeof OPERATION_MODES)[number];
@@ -155,7 +191,7 @@ export type AppConfig = {
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
-  const parsed = envSchema.parse(env);
+  const parsed = checkedEnvSchema.parse(env);
   const catalogue: CatalogueConfig | undefined =
     parsed.DATASET_CATALOGUE_RDF_URL
       ? {
@@ -164,6 +200,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
           requestTimeoutMs: parsed.DATASET_CATALOGUE_TIMEOUT_MS,
           ...(parsed.DATASET_CONFORMS_TO.length
             ? { conformsTo: parsed.DATASET_CONFORMS_TO }
+            : {}),
+          ...(parsed.DATASET_METADATA_PROFILES.length &&
+          parsed.DATASET_CATALOGUE_API_URL
+            ? {
+                metadataProfiles: parsed.DATASET_METADATA_PROFILES,
+                apiUrl: parsed.DATASET_CATALOGUE_API_URL,
+              }
             : {}),
         }
       : undefined;

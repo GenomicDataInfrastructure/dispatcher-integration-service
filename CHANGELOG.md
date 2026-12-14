@@ -16,6 +16,10 @@ First version of the National Dispatcher Integration Service.
 - Optional conformance filter (`DATASET_CONFORMS_TO`): only datasets with a
   `dct:conformsTo` to at least one listed standard are delivered; the rest are
   treated as absent from the catalogue.
+- Optional metadata profile filter (`DATASET_METADATA_PROFILES`, with
+  `DATASET_CATALOGUE_API_URL`): only datasets that CKAN recorded as harvested
+  with a listed profile, such as HealthDCAT-AP Release 8 (`healthdcat_r8`), are
+  delivered; the rest are treated as absent from the catalogue.
 - Crash-safe delivery: each step is stored in PostgreSQL before the next
   dispatcher call, tracking resumes instead of resending, and a create whose
   outcome is unknown is marked `uncertain` for an operator.

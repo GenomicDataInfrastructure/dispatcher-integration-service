@@ -86,7 +86,8 @@ curl http://localhost:8080/api/v1/sync/<runId>
 A sync request returns `202` with the run ID, its `mode` and `status`, and the
 run continues in the background. Only one run can be active; a second request
 gets `409`. A single-dataset request returns `404` if the dataset is absent
-from the catalogue or filtered out by `DATASET_CONFORMS_TO`.
+from the catalogue or filtered out by `DATASET_CONFORMS_TO` or
+`DATASET_METADATA_PROFILES`.
 
 A run's `status` is `queued`, `running`, `completed` or `failed`. `completed`
 means processing finished, but individual datasets can still have failed: check
@@ -125,6 +126,10 @@ The dashboard at <http://localhost:8080/> refreshes every five seconds and shows
 - **Sync health:** time since the last completed sync (flagged when it is more
   than two schedule intervals overdue), whether a sync is running, when the next
   one is due, and how many messages are waiting on Domibus.
+- **Catalogue filters:** which datasets are delivered, from
+  `DATASET_METADATA_PROFILES` (for example `healthdcat_r8`) and
+  `DATASET_CONFORMS_TO` (for example 1MGCompliant or 1MGCohort), or that every
+  catalogue dataset is delivered when neither is set.
 - **Delivery counts**, grouped as delivered, in progress and needs attention.
   The groups always add up to the total.
 - **Needs attention:** failed, uncertain and Domibus-stopped deliveries with

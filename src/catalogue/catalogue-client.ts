@@ -4,6 +4,15 @@
 import { RdfXmlParser } from "rdfxml-streaming-parser";
 import type { CatalogueConfig } from "../config/config.js";
 import type { MetadataDataset } from "../domain/metadata-dataset.js";
+import {
+  confirmProfileExclusions,
+  type DeferredDeletion,
+  describe,
+  keepProfileDatasets,
+  ProfileSearchError,
+  searchProfileDatasets,
+  type SearchOptions,
+} from "./profile-search.js";
 import { parseCatalogue } from "./rdf-catalogue.js";
 
 export class CatalogueError extends Error {
@@ -16,8 +25,19 @@ export class CatalogueError extends Error {
   }
 }
 
+type CatalogueRead = {
+  datasets: MetadataDataset[];
+  /** The datasets of the RDF before the profile filter. */
+  rdfDatasetIds: Set<string>;
+};
+
 export class CatalogueClient {
-  private lastCompleteDatasetIds: Set<string> | undefined;
+  private lastRead: CatalogueRead | undefined;
+  /**
+   * The deletions the last `listDeletedDatasetIds` put off, with the reason;
+   * the orchestrator reports them on the run.
+   */
+  deferredDeletions: DeferredDeletion[] = [];
 
   constructor(
     private readonly config: CatalogueConfig,
@@ -25,15 +45,12 @@ export class CatalogueClient {
   ) {}
 
   async listDatasets(): Promise<MetadataDataset[]> {
-    const datasets = await this.readCatalogue();
-    this.lastCompleteDatasetIds = new Set(
-      datasets.map((dataset) => dataset.datasetId),
-    );
-    return datasets;
+    this.lastRead = await this.readCatalogue();
+    return this.lastRead.datasets;
   }
 
   async getDataset(datasetId: string): Promise<MetadataDataset> {
-    const dataset = (await this.readCatalogue()).find(
+    const dataset = (await this.readCatalogue()).datasets.find(
       (item) => item.datasetId === datasetId,
     );
     if (!dataset)
@@ -45,16 +62,68 @@ export class CatalogueClient {
     return dataset;
   }
 
+  /**
+   * The known datasets to delete: those the catalogue no longer lists. One
+   * that is still in the RDF and was only left out by the profile filter is
+   * deleted once the CKAN index confirms its profile; otherwise the deletion
+   * is put off (see `deferredDeletions`).
+   */
   async listDeletedDatasetIds(knownDatasetIds: string[]): Promise<string[]> {
+    this.deferredDeletions = [];
     if (knownDatasetIds.length === 0) return [];
-    const current =
-      this.lastCompleteDatasetIds ??
-      new Set((await this.readCatalogue()).map((dataset) => dataset.datasetId));
-    this.lastCompleteDatasetIds = undefined;
-    return knownDatasetIds.filter((id) => !current.has(id));
+    const { datasets, rdfDatasetIds } =
+      this.lastRead ?? (await this.readCatalogue());
+    this.lastRead = undefined;
+    const current = new Set(datasets.map((dataset) => dataset.datasetId));
+    const missing = knownDatasetIds.filter((id) => !current.has(id));
+    const search = this.searchOptions();
+    const excludedByProfile = missing.filter((id) => rdfDatasetIds.has(id));
+    if (!search || !excludedByProfile.length) return missing;
+    const { deferred } = await this.profileSearch(() =>
+      confirmProfileExclusions(search, excludedByProfile),
+    );
+    this.deferredDeletions = deferred;
+    const kept = new Set(deferred.map((item) => item.datasetId));
+    return missing.filter((id) => !kept.has(id));
   }
 
-  private async readCatalogue(): Promise<MetadataDataset[]> {
+  private searchOptions(): SearchOptions | undefined {
+    const { metadataProfiles, apiUrl, requestTimeoutMs } = this.config;
+    return metadataProfiles?.length && apiUrl
+      ? {
+          apiUrl,
+          profiles: metadataProfiles,
+          requestTimeoutMs,
+          fetchImpl: this.fetchImpl,
+        }
+      : undefined;
+  }
+
+  private async readCatalogue(): Promise<CatalogueRead> {
+    const rdf = await this.readRdf();
+    const rdfDatasetIds = new Set(rdf.map((dataset) => dataset.datasetId));
+    const search = this.searchOptions();
+    if (!search) return { datasets: rdf, rdfDatasetIds };
+    const searched = await this.profileSearch(() =>
+      searchProfileDatasets(search),
+    );
+    return { datasets: keepProfileDatasets(rdf, searched), rdfDatasetIds };
+  }
+
+  private async profileSearch<T>(search: () => Promise<T>): Promise<T> {
+    try {
+      return await search();
+    } catch (error) {
+      if (error instanceof ProfileSearchError)
+        throw new CatalogueError(error.message, error.kind, error.statusCode);
+      throw new CatalogueError(
+        `Profile search failed unexpectedly: ${describe(error)}`,
+        "protocol",
+      );
+    }
+  }
+
+  private async readRdf(): Promise<MetadataDataset[]> {
     const controller = new AbortController();
     const timeout = setTimeout(
       () => controller.abort(),

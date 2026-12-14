@@ -1,0 +1,27 @@
+meta {
+  name: Profile Datasets
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{ckanUrl}}/api/3/action/package_search?fq=metadata_profile:("{{metadataProfile}}")&fl=id,name,uri&rows=1000
+  body: none
+  auth: none
+}
+
+tests {
+  test("CKAN answers the profile search", function () {
+    expect(res.getStatus()).to.equal(200);
+    expect(res.getBody().success).to.equal(true);
+    expect(res.getBody().result.count).to.be.a("number");
+  });
+}
+
+docs {
+  The CKAN search the service runs when DATASET_METADATA_PROFILES is set.
+  Set ckanUrl to DATASET_CATALOGUE_API_URL and metadataProfile to a profile,
+  for example healthdcat_r8. Each result's uri is the catalogue dataset URI
+  that the service keeps; count 0 means every dataset would be filtered out.
+  Read-only: it calls CKAN directly, not this service.
+}

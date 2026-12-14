@@ -284,6 +284,10 @@ export class SyncOrchestrator {
           datasets.length,
           allowMassDelete,
         );
+    for (const { datasetId, reason } of selected
+      ? []
+      : (catalogue.deferredDeletions ?? []))
+      reports.push({ datasetId, note: reason });
 
     for (const dataset of datasets) {
       try {
@@ -331,7 +335,7 @@ export class SyncOrchestrator {
     const deletedIds = await catalogue.listDeletedDatasetIds(knownIds);
     if (!deletedIds.length || allowMassDelete) return deletedIds;
     const advice =
-      'Check DATASET_CATALOGUE_RDF_URL and DATASET_CONFORMS_TO. If the removals are intended, run a sync with {"allowMassDelete": true}. Nothing was created, updated or deleted.';
+      'Check DATASET_CATALOGUE_RDF_URL, DATASET_CONFORMS_TO and DATASET_METADATA_PROFILES. If the removals are intended, run a sync with {"allowMassDelete": true}. Nothing was created, updated or deleted.';
     if (catalogueSize === 0)
       throw new DeleteLimitExceededError(
         `The catalogue lists no datasets, so all ${deletedIds.length} stored datasets would be deleted. ${advice}`,

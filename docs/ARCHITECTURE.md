@@ -93,8 +93,16 @@ by `POST /api/v1/sync`.
    validation may reject them. If `DATASET_CONFORMS_TO` is set, only datasets
    with a `dct:conformsTo` to at least one listed standard are kept; the rest
    are treated as absent from the catalogue, so they are not created or
-   updated, and ones delivered earlier are deleted in step 8. Per-run
-   catalogue clients apply the same filter.
+   updated, and ones delivered earlier are deleted in step 8. If
+   `DATASET_METADATA_PROFILES` is set, the service also asks CKAN
+   (`package_search` on `metadata_profile`, every page) which datasets were
+   harvested with a listed profile, and keeps only those, matched by their
+   `uri`. A failed or inconsistent search (the index changed between pages)
+   fails the run; it is never read as "no matches". In step 8, a stored
+   dataset still in the RDF but left out by the profile filter is deleted only
+   once the CKAN index confirms it has another profile; if the index does not
+   hold it yet, the deletion is deferred and noted on the run.
+   Per-run catalogue clients apply the same filters.
 6. **Process each dataset**, one at a time, depending on the operation mode:
    - `validate_only`: validate and store the report. Nothing is sent.
    - `validate_and_sync`: validate first; a dataset with a `Violation` (or a
@@ -104,7 +112,7 @@ by `POST /api/v1/sync`.
    the last delivered version, the dataset is skipped.
 8. **Delete removed datasets.** On a full run (not a single-dataset run),
    any dataset the service delivered before that is no longer in the catalogue,
-   or no longer passes the conformance filter, is deleted from the dispatcher. The deletions are worked out right after the
+   or no longer passes the conformance or profile filter, is deleted from the dispatcher. The deletions are worked out right after the
    catalogue is read: if the catalogue is empty, or more than
    `SYNC_MAX_DELETE_RATIO` of stored datasets would go, the run fails before
    any create, update or delete (see the
@@ -229,16 +237,16 @@ Setup and details are in [VALIDATION.md](VALIDATION.md).
 
 ## HTTP API
 
-| Method and path                          | Auth  | Purpose                                                                                                 |
-| ---------------------------------------- | ----- | ------------------------------------------------------------------------------------------------------- |
-| `GET /`                                  | none  | Read-only dashboard (refreshes every 5 seconds).                                                        |
-| `GET /health`                            | none  | Liveness: the process is up.                                                                            |
-| `GET /ready`                             | none  | Readiness: PostgreSQL is reachable (503 otherwise).                                                     |
-| `GET /api/v1/monitoring`                 | none  | Data behind the dashboard: grouped counts, sync health, the attention list, deliveries and run history. |
-| `POST /api/v1/sync`                      | token | Start a full catalogue sync. Optional JSON body for per-run options.                                    |
-| `POST /api/v1/sync/dataset/:datasetId`   | token | Sync one dataset from the catalogue. No deletions. 404 if absent or filtered out.                       |
-| `GET /api/v1/sync/:runId`                | none  | Run status, counters, reports and settings.                                                             |
-| `GET /api/v1/datasets/:datasetId/status` | none  | Delivery state of one catalogue dataset (URL-encoded dataset URI). 404 if none is recorded.             |
+| Method and path                          | Auth  | Purpose                                                                                                                    |
+| ---------------------------------------- | ----- | -------------------------------------------------------------------------------------------------------------------------- |
+| `GET /`                                  | none  | Read-only dashboard (refreshes every 5 seconds).                                                                           |
+| `GET /health`                            | none  | Liveness: the process is up.                                                                                               |
+| `GET /ready`                             | none  | Readiness: PostgreSQL is reachable (503 otherwise).                                                                        |
+| `GET /api/v1/monitoring`                 | none  | Data behind the dashboard: grouped counts, sync health, the attention list, deliveries, run history and catalogue filters. |
+| `POST /api/v1/sync`                      | token | Start a full catalogue sync. Optional JSON body for per-run options.                                                       |
+| `POST /api/v1/sync/dataset/:datasetId`   | token | Sync one dataset from the catalogue. No deletions. 404 if absent or filtered out.                                          |
+| `GET /api/v1/sync/:runId`                | none  | Run status, counters, reports and settings.                                                                                |
+| `GET /api/v1/datasets/:datasetId/status` | none  | Delivery state of one catalogue dataset (URL-encoded dataset URI). 404 if none is recorded.                                |
 
 "Token" means `Authorization: Bearer <CONTROL_API_TOKEN>`. Every non-GET
 request needs it. If no token is configured, those requests return 503; a
