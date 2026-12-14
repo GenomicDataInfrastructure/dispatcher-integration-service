@@ -296,3 +296,34 @@ it("looks up one catalogue dataset's delivery state without side effects", async
     await app.close();
   }
 });
+
+it("reports the configured catalogue filters for the dashboard", async () => {
+  const { states, runs, fetchImpl } = setup();
+  const compliant = "http://data.gdi.eu/core/p2/1MGCompliant";
+  const filtered = await buildApp(
+    {
+      ...config,
+      catalogue: {
+        ...config.catalogue,
+        conformsTo: [compliant],
+        metadataProfiles: ["healthdcat_r8"],
+        apiUrl: "https://catalogue.example",
+      },
+    },
+    states,
+    fetchImpl as any,
+    runs,
+  );
+  const unfiltered = await buildApp(config, states, fetchImpl as any, runs);
+  try {
+    expect(
+      (await filtered.inject("/api/v1/monitoring")).json().catalogueFilters,
+    ).toEqual({ conformsTo: [compliant], metadataProfiles: ["healthdcat_r8"] });
+    expect(
+      (await unfiltered.inject("/api/v1/monitoring")).json().catalogueFilters,
+    ).toEqual({ conformsTo: [], metadataProfiles: [] });
+  } finally {
+    await filtered.close();
+    await unfiltered.close();
+  }
+});

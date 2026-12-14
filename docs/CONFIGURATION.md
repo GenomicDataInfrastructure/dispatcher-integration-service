@@ -65,14 +65,16 @@ database user that can access only its own schema.
 
 ## Catalogue and scheduling
 
-| Variable                       | Default                             | Description                                                                                                                                                |
-| ------------------------------ | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DATASET_CATALOGUE_RDF_URL`    | unset, but **required in practice** | URL of the complete catalogue RDF export. The service fails to start without it. It must be a single, non-paginated export that contains a `dcat:Catalog`. |
-| `SYNC_ENABLED`                 | `true`                              | Run syncs on a schedule. Accepts `true`, `false`, `1`, `0`. Manual syncs through the API work either way.                                                  |
-| `SYNC_SCHEDULE`                | `*/15 * * * *`                      | Five-field cron expression (minute, hour, day of month, month, day of week), evaluated in the server's local time.                                         |
-| `DATASET_CATALOGUE_TIMEOUT_MS` | `30000`                             | Maximum time to download the catalogue export.                                                                                                             |
-| `DATASET_CONFORMS_TO`          | unset (no filter)                   | Comma-separated standard URIs. Only datasets that conform to at least one are delivered. See [Conformance filter](#conformance-filter).                    |
-| `SYNC_MAX_DELETE_RATIO`        | `0.5`                               | Largest share (0 to 1) of stored datasets one sync may delete. See [Delete limit](#delete-limit).                                                          |
+| Variable                       | Default                             | Description                                                                                                                                                               |
+| ------------------------------ | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DATASET_CATALOGUE_RDF_URL`    | unset, but **required in practice** | URL of the complete catalogue RDF export. The service fails to start without it. It must be a single, non-paginated export that contains a `dcat:Catalog`.                |
+| `SYNC_ENABLED`                 | `true`                              | Run syncs on a schedule. Accepts `true`, `false`, `1`, `0`. Manual syncs through the API work either way.                                                                 |
+| `SYNC_SCHEDULE`                | `*/15 * * * *`                      | Five-field cron expression (minute, hour, day of month, month, day of week), evaluated in the server's local time.                                                        |
+| `DATASET_CATALOGUE_TIMEOUT_MS` | `30000`                             | Maximum time to download the catalogue export.                                                                                                                            |
+| `DATASET_CONFORMS_TO`          | unset (no filter)                   | Comma-separated standard URIs. Only datasets that conform to at least one are delivered. See [Conformance filter](#conformance-filter).                                   |
+| `DATASET_METADATA_PROFILES`    | unset (no filter)                   | Comma-separated CKAN metadata profiles, such as `healthdcat_r8`. Only datasets harvested with one are delivered. See [Metadata profile filter](#metadata-profile-filter). |
+| `DATASET_CATALOGUE_API_URL`    | unset                               | CKAN base URL for the profile search, for example `https://catalogue.portal.gdi.lu`. Required when `DATASET_METADATA_PROFILES` is set.                                    |
+| `SYNC_MAX_DELETE_RATIO`        | `0.5`                               | Largest share (0 to 1) of stored datasets one sync may delete. See [Delete limit](#delete-limit).                                                                         |
 
 The scheduler supports a limited cron syntax per field: `*`, `*/n`, a single
 number, or a comma-separated list of those (for example `0,30 * * * *`).
@@ -109,12 +111,79 @@ many datasets at once. If that exceeds `SYNC_MAX_DELETE_RATIO`, the sync fails
 before changing anything; once the filter is confirmed, run one sync with
 `{"allowMassDelete": true}` to perform the cleanup.
 
+### Metadata profile filter
+
+`DATASET_METADATA_PROFILES` limits delivery to datasets that CKAN recorded as
+harvested with one of the listed metadata profiles, for example HealthDCAT-AP
+Release 8:
+
+```dotenv
+DATASET_METADATA_PROFILES=healthdcat_r8
+DATASET_CATALOGUE_API_URL=https://catalogue.portal.gdi.lu
+```
+
+The catalogue RDF does not carry the profile, so on every catalogue read the
+service also calls CKAN, without credentials:
+
+```text
+GET {DATASET_CATALOGUE_API_URL}/api/3/action/package_search
+    ?fq=metadata_profile:("healthdcat_r8")&fl=id,uri&rows=1000&start=...
+```
+
+It reads every page and keeps the RDF datasets whose URI equals a result's
+`uri`; a result without one is matched to the RDF dataset
+`.../dataset/{id}`. Several profiles are combined with OR. The filter applies
+on top of `DATASET_CONFORMS_TO`: a dataset must pass both. Filtered-out
+datasets are treated as absent from the catalogue, as described under
+[Conformance filter](#conformance-filter), and turning the filter on can
+trigger the [delete limit](#delete-limit) the same way.
+
+Profile names may contain only letters, digits, `_`, `.` and `-`; anything
+else, or a profile list without `DATASET_CATALOGUE_API_URL` (when
+`DATASET_CATALOGUE_RDF_URL` is set), stops the service at startup. Empty or
+unset means no profile filter. The search uses `DATASET_CATALOGUE_TIMEOUT_MS`
+per page. If it fails, times out or returns an unexpected response, the run
+fails before creating, updating or deleting anything; a single-dataset request
+returns `502` or `504`. The error names the cause, for example a DNS failure.
+
+The pages must form one consistent snapshot: if CKAN's count changes between
+pages, or the pages return fewer distinct datasets than the count (because the
+index changed while it was read), the run fails and the next run reads it
+again. A partial list is never used, since it would look like datasets that
+lost their profile.
+
+**Deleting a filtered-out dataset is double-checked.** The RDF and the search
+index are read separately, and CKAN updates its index after the RDF, so a
+freshly harvested dataset can be in the RDF but not yet in the search. Before
+deleting a stored dataset that is still in the RDF but was left out by the
+profile filter, the service looks it up in the CKAN index by its URI:
+
+- indexed with another profile (or none): deleted;
+- not in the index yet, or indexed with a listed profile after all: **not
+  deleted** this run. The run lists it with a note starting "Deletion
+  deferred", and the next run checks again.
+
+A stored dataset that is no longer in the RDF at all is deleted as before,
+without this check.
+
+Things to know:
+
+- **Harvested with, not checked against.** `metadata_profile` is the profile
+  the CKAN harvester recorded (gdi-userportal-ckanext-gdi-userportal v1.15 or
+  later). It is not a check that the dataset has every property the profile
+  requires.
+- **Datasets without the field never match**: those harvested before CKAN
+  recorded profiles, and those not created by a harvester. Re-harvest the
+  sources with the profile set before turning the filter on, or every
+  dataset is filtered out.
+
 ### Delete limit
 
 A sync deletes every stored dataset that is missing from the catalogue,
-including datasets left out by the [conformance filter](#conformance-filter).
+including datasets left out by the [conformance filter](#conformance-filter)
+or the [metadata profile filter](#metadata-profile-filter).
 To stop a wrong `DATASET_CATALOGUE_RDF_URL`, an overly strict
-`DATASET_CONFORMS_TO` or a truncated export from removing
+`DATASET_CONFORMS_TO` or `DATASET_METADATA_PROFILES`, or a truncated export from removing
 everything, a full sync fails **before it creates, updates or deletes anything**
 when:
 
@@ -233,6 +302,8 @@ The service refuses to start when:
 - `CONTROL_API_TOKEN` is set but shorter than 32 characters.
 - `DATASET_CATALOGUE_RDF_URL` is missing.
 - `DATASET_CONFORMS_TO` contains an entry that is not a valid URI.
+- `DATASET_METADATA_PROFILES` contains an invalid profile name, or is set
+  without `DATASET_CATALOGUE_API_URL`.
 - `OPERATION_MODE` validates, but there is no validator: `VALIDATION_MODE=shacl`
   without `METADATA_VALIDATOR_SHAPES_FILE`, or `itb` without
   `METADATA_VALIDATOR_URL`.

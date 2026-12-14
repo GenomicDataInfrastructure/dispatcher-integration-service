@@ -64,3 +64,62 @@ describe("DATASET_CONFORMS_TO", () => {
     ).toThrow(/DATASET_CONFORMS_TO[\s\S]*1MGCohort is not a valid URI/);
   });
 });
+
+describe("DATASET_METADATA_PROFILES", () => {
+  const catalogueEnv = {
+    ...env,
+    DATASET_CATALOGUE_RDF_URL: "https://catalogue.example/catalog.rdf",
+    DATASET_CATALOGUE_API_URL: "https://catalogue.example",
+  };
+
+  it.each([undefined, "", " , "])(
+    "applies no filter when the setting is %j",
+    (value) => {
+      const config = loadConfig({
+        ...catalogueEnv,
+        ...(value === undefined ? {} : { DATASET_METADATA_PROFILES: value }),
+      });
+      expect(config.catalogue).not.toHaveProperty("metadataProfiles");
+      expect(config.catalogue).not.toHaveProperty("apiUrl");
+    },
+  );
+
+  it("parses a comma-separated list of profile names", () => {
+    const config = loadConfig({
+      ...catalogueEnv,
+      DATASET_METADATA_PROFILES: " healthdcat_r8 , healthdcat_r9,",
+    });
+    expect(config.catalogue).toMatchObject({
+      metadataProfiles: ["healthdcat_r8", "healthdcat_r9"],
+      apiUrl: "https://catalogue.example",
+    });
+  });
+
+  it("rejects a name that is not a plain profile name", () => {
+    expect(() =>
+      loadConfig({
+        ...catalogueEnv,
+        DATASET_METADATA_PROFILES: 'healthdcat_r8,x" OR *:*',
+      }),
+    ).toThrow(
+      /DATASET_METADATA_PROFILES[\s\S]*not a valid metadata profile name/,
+    );
+  });
+
+  it("requires the CKAN API URL when profiles are set", () => {
+    expect(() =>
+      loadConfig({
+        ...env,
+        DATASET_CATALOGUE_RDF_URL: "https://catalogue.example/catalog.rdf",
+        DATASET_METADATA_PROFILES: "healthdcat_r8",
+      }),
+    ).toThrow(/DATASET_CATALOGUE_API_URL[\s\S]*is required/);
+  });
+
+  it("does not require the CKAN API URL when no catalogue is configured", () => {
+    expect(
+      loadConfig({ ...env, DATASET_METADATA_PROFILES: "healthdcat_r8" })
+        .catalogue,
+    ).toBeUndefined();
+  });
+});

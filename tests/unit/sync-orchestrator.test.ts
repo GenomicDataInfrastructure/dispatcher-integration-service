@@ -415,3 +415,50 @@ describe("in-flight Domibus deliveries", () => {
     }
   });
 });
+
+it("reports deletions the catalogue put off, and does not delete them", async () => {
+  const remove = vi
+    .spyOn(DatasetDeliveryService.prototype, "delete")
+    .mockResolvedValue(undefined as any);
+  const runs: any = {
+    create: vi.fn(async (runId: string) => ({ runId })),
+    setRunning: vi.fn(),
+    withSyncLock: vi.fn(async (work: () => Promise<void>) => {
+      await work();
+      return true;
+    }),
+    finish: vi.fn(),
+  };
+  const catalogue: any = {
+    listDatasets: vi.fn(async () => []),
+    listDeletedDatasetIds: vi.fn(async () => []),
+    deferredDeletions: [
+      { datasetId: "lagging", reason: "Deletion deferred: not indexed yet." },
+    ],
+  };
+  const states: any = {
+    forSource: vi.fn(() => ({
+      listDatasetIds: vi.fn(async () => ["lagging"]),
+    })),
+  };
+  try {
+    await new SyncOrchestrator(catalogue, states, runs, {} as any).trigger();
+    await vi.waitFor(() => expect(runs.finish).toHaveBeenCalled());
+    expect(remove).not.toHaveBeenCalled();
+    expect(runs.finish).toHaveBeenCalledWith(
+      expect.any(String),
+      "completed",
+      expect.objectContaining({ datasetsDeleted: 0 }),
+      null,
+      [
+        {
+          datasetId: "lagging",
+          sourceSystem: "catalogue",
+          note: "Deletion deferred: not indexed yet.",
+        },
+      ],
+    );
+  } finally {
+    remove.mockRestore();
+  }
+});

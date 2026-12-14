@@ -114,6 +114,10 @@ export async function registerMonitoringRoutes(
       validationMode: config?.metadataValidatorOptions?.mode ?? null,
       validationVersion: config?.metadataValidatorOptions?.version ?? null,
       release8Profile: config?.release8ValidationProfile ?? null,
+      catalogueFilters: {
+        conformsTo: config?.catalogue?.conformsTo ?? [],
+        metadataProfiles: config?.catalogue?.metadataProfiles ?? [],
+      },
       observedAt: new Date().toISOString(),
       counts,
       summary,

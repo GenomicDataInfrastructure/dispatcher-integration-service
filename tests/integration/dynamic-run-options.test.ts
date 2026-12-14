@@ -352,3 +352,40 @@ describe("per-run catalogue clients", () => {
     }
   });
 });
+
+describe("per-run catalogue clients with DATASET_METADATA_PROFILES", () => {
+  it("apply the profile filter, also with a run-specific language", async () => {
+    const filtered = loadConfig({
+      DISPATCHER_URL: "https://dispatcher.example",
+      DISPATCHER_API_KEY: "private-key",
+      POSTGRES_URL: "postgres://localhost/test",
+      DATASET_CATALOGUE_RDF_URL: "https://catalogue.example/catalogue.rdf",
+      DATASET_CATALOGUE_API_URL: "https://catalogue.example",
+      DATASET_METADATA_PROFILES: "healthdcat_r8",
+    });
+    const rdf = `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dcat="http://www.w3.org/ns/dcat#"><dcat:Catalog rdf:about="https://catalogue.example"><dcat:dataset rdf:resource="https://source.example/in"/><dcat:dataset rdf:resource="https://source.example/out"/></dcat:Catalog><dcat:Dataset rdf:about="https://source.example/in"/><dcat:Dataset rdf:about="https://source.example/out"/></rdf:RDF>`;
+    const fetchImpl = vi.fn(async (url: URL | string) =>
+      String(url).includes("package_search")
+        ? Response.json({
+            success: true,
+            result: {
+              count: 1,
+              results: [{ id: "1", uri: "https://source.example/in" }],
+            },
+          })
+        : new Response(rdf, {
+            headers: { "Content-Type": "application/rdf+xml" },
+          }),
+    ) as unknown as typeof fetch;
+    const resolve = createRunResolver(filtered, fetchImpl);
+    for (const request of [{}, { language: "fr" }]) {
+      const { catalogue } = await resolve(request);
+      expect(
+        (await catalogue.listDatasets()).map((dataset) => dataset.datasetId),
+      ).toEqual(["https://source.example/in"]);
+      await expect(
+        catalogue.getDataset("https://source.example/out"),
+      ).rejects.toMatchObject({ statusCode: 404 });
+    }
+  });
+});
