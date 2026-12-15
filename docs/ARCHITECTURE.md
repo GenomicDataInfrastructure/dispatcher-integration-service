@@ -163,11 +163,13 @@ The three operations:
 - **Delete**: uses the stored Central Platform object ID. A dispatcher 404
   means "already gone". The local row is removed only after a verified delete
   or a 404. A create that never reached Central Platform (the dispatcher
-  rejected it, or Domibus gave up on it) has nothing to delete, so its row is
+  rejected it, or Domibus reported `SEND_FAILURE`) has nothing to delete, so its row is
   just removed. An in-flight create is tracked again first: if it was
   delivered, it is then deleted centrally; if it failed for good, its row is
-  removed; otherwise the next run checks again. Uncertain creates have no
-  dispatcher ID to check, so they still need an operator.
+  removed; otherwise the next run checks again. Two cases still need
+  an operator, because the dataset may exist centrally: uncertain creates,
+  which have no dispatcher ID to check, and creates that Domibus reports as
+  `NOT_FOUND` or `DELETED`, which it may have dropped after delivering them.
 - **Rejected messages**: when the dispatcher rejects the RDF, the message is
   forgotten, so the next sync sends a fresh one instead of tracking the
   rejected message again.

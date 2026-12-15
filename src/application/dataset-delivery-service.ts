@@ -47,13 +47,14 @@ const isRejection = (error: unknown): boolean =>
 
 /**
  * True when a create definitely never reached Central Platform: the dispatcher
- * rejected it, or Domibus gave up on the message. Uncertain or in-flight
- * creates are excluded because the dataset may exist centrally.
+ * rejected it, or Domibus gave up sending it. Uncertain or in-flight creates
+ * are excluded because the dataset may exist centrally, and so are NOT_FOUND
+ * and DELETED: Domibus may have dropped the message after delivering it.
  */
 const neverReachedCentralPlatform = (state: SyncState): boolean =>
   state.operation === "create" &&
   !state.centralPlatformObjectId &&
-  (isTerminalDomibusStatus(state.status) ||
+  (state.status === "SEND_FAILURE" ||
     (state.status === "failed" && !state.dispatcherDatabaseId));
 
 /** A create the dispatcher accepted whose outcome can still be looked up. */
@@ -227,7 +228,9 @@ export class DatasetDeliveryService {
       }
       if (!existing.centralPlatformObjectId)
         throw new DeliveryConflictError(
-          "Dataset has no verified Central Platform object ID",
+          isTerminalDomibusStatus(existing.status)
+            ? `Domibus no longer has the create message (${existing.status}), so the dataset may exist on Central Platform; check there before removing its state`
+            : "Dataset has no verified Central Platform object ID",
         );
       await repo.save(datasetId, {
         domibusMessageId: null,

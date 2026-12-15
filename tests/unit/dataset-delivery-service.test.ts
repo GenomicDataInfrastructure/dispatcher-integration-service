@@ -498,23 +498,45 @@ describe("DatasetDeliveryService", () => {
       },
     );
 
-    it.each(["SEND_FAILURE", "NOT_FOUND", "DELETED"] as const)(
-      "just removes the row when Domibus now reports %s",
+    const reportTerminal =
+      (status: "SEND_FAILURE" | "NOT_FOUND" | "DELETED") =>
+      async (_id: string, onStatus: any) => {
+        await onStatus(status);
+        const error = new DispatcherError(
+          `terminal status ${status}`,
+          status === "SEND_FAILURE" ? "send_failure" : "protocol",
+        );
+        error.domibusStatus = status;
+        throw error;
+      };
+
+    it("just removes the row when Domibus now reports SEND_FAILURE", async () => {
+      const { service, dispatcher, repo } = setup(unresolvedCreate);
+      dispatcher.track.mockImplementationOnce(reportTerminal("SEND_FAILURE"));
+      await expect(service.delete("dataset-1")).resolves.toEqual({
+        deleted: true,
+      });
+      expect(dispatcher.delete).not.toHaveBeenCalled();
+      expect(repo.remove).toHaveBeenCalledWith("dataset-1");
+    });
+
+    it.each(["NOT_FOUND", "DELETED"] as const)(
+      "keeps the row for an operator when Domibus reports %s, also on later runs",
       async (status) => {
         const { service, dispatcher, repo } = setup(unresolvedCreate);
-        dispatcher.track.mockImplementationOnce(
-          async (_id: string, onStatus: any) => {
-            await onStatus(status);
-            const error = new DispatcherError("terminal", "send_failure");
-            error.domibusStatus = status;
-            throw error;
-          },
-        );
-        await expect(service.delete("dataset-1")).resolves.toEqual({
-          deleted: true,
+        dispatcher.track.mockImplementationOnce(reportTerminal(status));
+        await expect(service.delete("dataset-1")).rejects.toMatchObject({
+          deliveryContext: { status, inFlight: false },
         });
+        await expect(service.delete("dataset-1")).rejects.toThrow(
+          `Domibus no longer has the create message (${status})`,
+        );
         expect(dispatcher.delete).not.toHaveBeenCalled();
-        expect(repo.remove).toHaveBeenCalledWith("dataset-1");
+        expect(repo.remove).not.toHaveBeenCalled();
+        expect(await repo.get("dataset-1")).toMatchObject({
+          status,
+          dispatcherDatabaseId: "db-x",
+        });
       },
     );
 
