@@ -47,14 +47,22 @@ const isRejection = (error: unknown): boolean =>
 
 /**
  * True when a create definitely never reached Central Platform: the dispatcher
- * rejected it, or Domibus gave up on the message. Uncertain or in-flight
- * creates are excluded because the dataset may exist centrally.
+ * rejected it, or Domibus gave up sending it. Uncertain or in-flight creates
+ * are excluded because the dataset may exist centrally, and so are NOT_FOUND
+ * and DELETED: Domibus may have dropped the message after delivering it.
  */
 const neverReachedCentralPlatform = (state: SyncState): boolean =>
   state.operation === "create" &&
   !state.centralPlatformObjectId &&
-  (isTerminalDomibusStatus(state.status) ||
+  (state.status === "SEND_FAILURE" ||
     (state.status === "failed" && !state.dispatcherDatabaseId));
+
+/** A create the dispatcher accepted whose outcome can still be looked up. */
+const isUnresolvedCreate = (state: SyncState): boolean =>
+  state.operation === "create" &&
+  Boolean(state.dispatcherDatabaseId) &&
+  !state.centralPlatformObjectId &&
+  !isTerminalDomibusStatus(state.status);
 
 const checksum = (rdf: string) =>
   createHash("sha256").update(rdf).digest("hex");
@@ -196,13 +204,33 @@ export class DatasetDeliveryService {
         throw new DeliveryConflictError(
           "A delete may already have been accepted; inspect status before retrying",
         );
+      if (isUnresolvedCreate(existing)) {
+        // Settle the create first: its outcome decides whether there is
+        // anything on Central Platform to delete.
+        try {
+          existing = await this.resolve(repo, existing, "create");
+        } catch (error) {
+          const state = await this.recordFailure(
+            repo,
+            datasetId,
+            error,
+            "create",
+          );
+          if (!isRejection(error) && !neverReachedCentralPlatform(state))
+            this.throwWithDeliveryContext(error, state);
+          await repo.remove(datasetId);
+          return { deleted: true };
+        }
+      }
       if (neverReachedCentralPlatform(existing)) {
         await repo.remove(datasetId);
         return { deleted: true };
       }
       if (!existing.centralPlatformObjectId)
         throw new DeliveryConflictError(
-          "Dataset has no verified Central Platform object ID",
+          isTerminalDomibusStatus(existing.status)
+            ? `Domibus no longer has the create message (${existing.status}), so the dataset may exist on Central Platform; check there before removing its state`
+            : "Dataset has no verified Central Platform object ID",
         );
       await repo.save(datasetId, {
         domibusMessageId: null,

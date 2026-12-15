@@ -465,12 +465,133 @@ describe("DatasetDeliveryService", () => {
       expect(repo.remove).toHaveBeenCalledWith("dataset-1");
     },
   );
+  describe("deleting a create whose outcome is not known yet", () => {
+    const unresolvedCreate = {
+      datasetId: "dataset-1",
+      operation: "create",
+      centralPlatformObjectId: null,
+      dispatcherDatabaseId: "db-x",
+      correlationId: null,
+      status: "WAITING_FOR_RETRY",
+    };
+
+    it.each(["pending", "WAITING_FOR_RETRY", "failed"])(
+      "deletes it centrally once the %s create turns out delivered",
+      async (status) => {
+        const { service, dispatcher, repo } = setup({
+          ...unresolvedCreate,
+          status,
+        });
+        await expect(service.delete("dataset-1")).resolves.toEqual({
+          deleted: true,
+        });
+        expect(dispatcher.track.mock.calls.map(([id]: any) => id)).toEqual([
+          "db-x",
+          "db-3",
+        ]);
+        expect(dispatcher.verify.mock.calls).toEqual([
+          ["corr-db-x", "create"],
+          ["corr-db-3", "delete"],
+        ]);
+        expect(dispatcher.delete).toHaveBeenCalledWith("central-1");
+        expect(repo.remove).toHaveBeenCalledWith("dataset-1");
+      },
+    );
+
+    const reportTerminal =
+      (status: "SEND_FAILURE" | "NOT_FOUND" | "DELETED") =>
+      async (_id: string, onStatus: any) => {
+        await onStatus(status);
+        const error = new DispatcherError(
+          `terminal status ${status}`,
+          status === "SEND_FAILURE" ? "send_failure" : "protocol",
+        );
+        error.domibusStatus = status;
+        throw error;
+      };
+
+    it("just removes the row when Domibus now reports SEND_FAILURE", async () => {
+      const { service, dispatcher, repo } = setup(unresolvedCreate);
+      dispatcher.track.mockImplementationOnce(reportTerminal("SEND_FAILURE"));
+      await expect(service.delete("dataset-1")).resolves.toEqual({
+        deleted: true,
+      });
+      expect(dispatcher.delete).not.toHaveBeenCalled();
+      expect(repo.remove).toHaveBeenCalledWith("dataset-1");
+    });
+
+    it.each(["NOT_FOUND", "DELETED"] as const)(
+      "keeps the row for an operator when Domibus reports %s, also on later runs",
+      async (status) => {
+        const { service, dispatcher, repo } = setup(unresolvedCreate);
+        dispatcher.track.mockImplementationOnce(reportTerminal(status));
+        await expect(service.delete("dataset-1")).rejects.toMatchObject({
+          deliveryContext: { status, inFlight: false },
+        });
+        await expect(service.delete("dataset-1")).rejects.toThrow(
+          `Domibus no longer has the create message (${status})`,
+        );
+        expect(dispatcher.delete).not.toHaveBeenCalled();
+        expect(repo.remove).not.toHaveBeenCalled();
+        expect(await repo.get("dataset-1")).toMatchObject({
+          status,
+          dispatcherDatabaseId: "db-x",
+        });
+      },
+    );
+
+    it("just removes the row when the dispatcher rejected the create", async () => {
+      const { service, dispatcher, repo } = setup(unresolvedCreate);
+      dispatcher.track.mockRejectedValueOnce(
+        new DispatcherError("Rejected", "validation", 422),
+      );
+      await expect(service.delete("dataset-1")).resolves.toEqual({
+        deleted: true,
+      });
+      expect(dispatcher.delete).not.toHaveBeenCalled();
+      expect(repo.remove).toHaveBeenCalledWith("dataset-1");
+    });
+
+    it("keeps the row in flight while Domibus is still retrying, then finishes on a later run", async () => {
+      const { service, dispatcher, repo } = setup(unresolvedCreate);
+      dispatcher.track.mockRejectedValueOnce(
+        new DispatcherError("Timed out", "timeout", 504),
+      );
+      await expect(service.delete("dataset-1")).rejects.toMatchObject({
+        deliveryContext: { status: "WAITING_FOR_RETRY", inFlight: true },
+      });
+      expect(dispatcher.delete).not.toHaveBeenCalled();
+      expect(repo.remove).not.toHaveBeenCalled();
+      expect(await repo.get("dataset-1")).toMatchObject({
+        operation: "create",
+        dispatcherDatabaseId: "db-x",
+      });
+
+      await expect(service.delete("dataset-1")).resolves.toEqual({
+        deleted: true,
+      });
+      expect(dispatcher.delete).toHaveBeenCalledWith("central-1");
+    });
+
+    it("keeps the row when an acknowledged create cannot be verified", async () => {
+      const { service, dispatcher, repo } = setup(unresolvedCreate);
+      dispatcher.verify.mockRejectedValueOnce(
+        new DispatcherError("Timed out", "timeout", 504),
+      );
+      await expect(service.delete("dataset-1")).rejects.toThrow("Timed out");
+      expect(dispatcher.delete).not.toHaveBeenCalled();
+      expect(repo.remove).not.toHaveBeenCalled();
+      expect(await repo.get("dataset-1")).toMatchObject({
+        dispatcherDatabaseId: "db-x",
+        correlationId: "corr-db-x",
+      });
+    });
+  });
   it.each([
     { status: "uncertain", dispatcherDatabaseId: null },
-    { status: "WAITING_FOR_RETRY", dispatcherDatabaseId: "db-x" },
-    { status: "failed", dispatcherDatabaseId: "db-x" },
+    { status: "creating", dispatcherDatabaseId: null },
   ])(
-    "keeps a create that may have reached Central Platform ($status)",
+    "keeps a create with no dispatcher ID to check ($status)",
     async (state) => {
       const { service, repo } = setup({
         datasetId: "dataset-1",
