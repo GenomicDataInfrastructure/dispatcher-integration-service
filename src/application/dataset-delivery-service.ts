@@ -56,6 +56,13 @@ const neverReachedCentralPlatform = (state: SyncState): boolean =>
   (isTerminalDomibusStatus(state.status) ||
     (state.status === "failed" && !state.dispatcherDatabaseId));
 
+/** A create the dispatcher accepted whose outcome can still be looked up. */
+const isUnresolvedCreate = (state: SyncState): boolean =>
+  state.operation === "create" &&
+  Boolean(state.dispatcherDatabaseId) &&
+  !state.centralPlatformObjectId &&
+  !isTerminalDomibusStatus(state.status);
+
 const checksum = (rdf: string) =>
   createHash("sha256").update(rdf).digest("hex");
 
@@ -196,6 +203,24 @@ export class DatasetDeliveryService {
         throw new DeliveryConflictError(
           "A delete may already have been accepted; inspect status before retrying",
         );
+      if (isUnresolvedCreate(existing)) {
+        // Settle the create first: its outcome decides whether there is
+        // anything on Central Platform to delete.
+        try {
+          existing = await this.resolve(repo, existing, "create");
+        } catch (error) {
+          const state = await this.recordFailure(
+            repo,
+            datasetId,
+            error,
+            "create",
+          );
+          if (!isRejection(error) && !neverReachedCentralPlatform(state))
+            this.throwWithDeliveryContext(error, state);
+          await repo.remove(datasetId);
+          return { deleted: true };
+        }
+      }
       if (neverReachedCentralPlatform(existing)) {
         await repo.remove(datasetId);
         return { deleted: true };
